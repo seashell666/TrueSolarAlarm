@@ -5,6 +5,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.ColorStateList
+import android.media.AudioAttributes
+import android.media.MediaPlayer
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
@@ -43,6 +46,8 @@ class MainActivity : AppCompatActivity() {
     private var suppressSwitch = true
     private var rootRequesting = false
     private var ringtoneDialogValue: TextView? = null
+    private var ringtonePreview: MediaPlayer? = null
+    private var ringtonePreviewUri: String? = null
 
     private val dateFormatter = DateTimeFormatter.ofPattern("M月d日 EEEE", Locale.CHINA)
     private val hourMinuteFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.CHINA)
@@ -66,6 +71,11 @@ class MainActivity : AppCompatActivity() {
             }
         }
         refreshInfo()
+    }
+
+    override fun onDestroy() {
+        stopRingtonePreview("activity_destroy")
+        super.onDestroy()
     }
 
     private fun dp(value: Float): Int =
@@ -526,10 +536,13 @@ class MainActivity : AppCompatActivity() {
             val accuracy = if (savedFix.accuracyMeters >= 0f) {
                 "±${savedFix.accuracyMeters.roundToInt()}m"
             } else "精度未知"
-            val savedAt = SimpleDateFormat("HH:mm:ss", Locale.CHINA).format(Date(savedFix.timeMillis))
-            "上次读取小米指南针：${String.format(Locale.US, "%.6f", savedFix.latitude)}, " +
-                "${String.format(Locale.US, "%.6f", savedFix.longitude)}" +
-                "（$accuracy，$savedAt）。\n点击下方按钮可重新读取并重算。"
+            "上次读取来源：小米指南针（miui_compass）\n" +
+                coordinateEvidence(
+                    savedFix.latitude,
+                    savedFix.longitude,
+                    accuracy,
+                    savedFix.timeMillis
+                ) + "\n点击下方按钮可重新读取并重算。"
         } else {
             "直接读取小米指南针/系统最近位置，不搜索卫星、无需等待。"
         }
@@ -597,12 +610,22 @@ class MainActivity : AppCompatActivity() {
                             "±${fix.accuracyMeters.roundToInt()}m"
                         } else "精度未知"
                         val next = saveAndReschedule("compass_location", showToast = false)
+                        val providerLabel = when {
+                            fix.provider.contains("compass", ignoreCase = true) -> "小米指南针"
+                            else -> fix.provider
+                        }
                         locationStatus.text = buildString {
-                            append("已读取：")
-                            append(String.format(Locale.US, "%.6f", fix.latitude))
-                            append(", ")
-                            append(String.format(Locale.US, "%.6f", fix.longitude))
-                            append("（$accuracy，${fix.provider}）。")
+                            append("已读取来源：").append(providerLabel)
+                            append("（").append(fix.provider).append("）\n")
+                            append(
+                                coordinateEvidence(
+                                    fix.latitude,
+                                    fix.longitude,
+                                    accuracy,
+                                    fix.timeMillis
+                                )
+                            )
+                            append("\n")
                             append(if (next != null) "已保存并重算：${next.beijingText()}" else "已保存。")
                         }
                         AlarmLog.log(
@@ -643,12 +666,12 @@ class MainActivity : AppCompatActivity() {
                 latitudeEdit.setText(String.format(Locale.US, "%.6f", lat))
                 val next = saveAndReschedule("compass_location", showToast = false)
                 val accuracy = if (acc >= 0f) "±${acc.roundToInt()}m" else "精度未知"
+                val readAt = intent.getLongExtra(CompassLocationReceiver.EXTRA_TIME, 0L)
+                    .takeIf { it > 0L } ?: System.currentTimeMillis()
                 locationStatus.text = buildString {
-                    append("已从指南针读取：")
-                    append(String.format(Locale.US, "%.6f", lat))
-                    append(", ")
-                    append(String.format(Locale.US, "%.6f", lon))
-                    append("（$accuracy）。")
+                    append("已从小米指南针实时读取：\n")
+                    append(coordinateEvidence(lat, lon, accuracy, readAt))
+                    append("\n")
                     append(if (next != null) "已保存并重算：${next.beijingText()}" else "已保存。")
                 }
                 locateButton.isEnabled = true
@@ -778,28 +801,34 @@ class MainActivity : AppCompatActivity() {
         val cfg = Prefs.load(this)
         val loaded = AlarmRingtone.choices(this).toMutableList()
         val currentRaw = cfg.ringtoneUri?.takeIf { it.isNotBlank() }
+        val currentUri = currentRaw?.let { Uri.parse(it) }
         var checked = if (currentRaw == null) {
             0
         } else {
-            loaded.indexOfFirst { it.uri?.toString() == currentRaw }
+            loaded.indexOfFirst { AlarmRingtone.sameUri(it.uri, currentUri) }
         }
         if (currentRaw != null && checked < 0) {
             loaded.add(
                 AlarmRingtone.RingtoneChoice(
-                    android.net.Uri.parse(currentRaw),
+                    currentUri,
                     AlarmRingtone.displayName(this, cfg)
                 )
             )
             checked = loaded.lastIndex
         }
         if (checked < 0) checked = 0
-        val labels = loaded.map { it.title }.toTypedArray()
+        val labels = loaded.map { it.label }.toTypedArray()
         var selectedIndex = checked
-        AlertDialog.Builder(this)
+        val dialog = AlertDialog.Builder(this)
             .setTitle("闹钟铃声")
-            .setSingleChoiceItems(labels, checked) { _, which -> selectedIndex = which }
+            .setSingleChoiceItems(labels, checked) { _, which ->
+                selectedIndex = which
+                // 系统时钟的做法：点中哪一首就立即播放试听；切换时先停掉上一首。
+                playRingtonePreview(loaded.getOrNull(which))
+            }
             .setNegativeButton("取消") { _, _ -> ringtoneDialogValue = null }
             .setPositiveButton("确定") { _, _ ->
+                stopRingtonePreview("confirm")
                 val choice = loaded.getOrNull(selectedIndex) ?: return@setPositiveButton
                 val updated = Prefs.load(this).copy(
                     ringtoneUri = choice.uri?.toString(),
@@ -822,8 +851,72 @@ class MainActivity : AppCompatActivity() {
                 refreshInfo()
             }
             .setOnCancelListener { ringtoneDialogValue = null }
-            .show()
+            .create()
+        dialog.setOnDismissListener {
+            stopRingtonePreview("dialog_dismiss")
+            ringtoneDialogValue = null
+        }
+        dialog.show()
         AlarmLog.log(this, "RINGTONE_LIST_OPENED", mapOf("count" to loaded.size))
+    }
+
+    private fun playRingtonePreview(choice: AlarmRingtone.RingtoneChoice?) {
+        stopRingtonePreview("switch")
+        val uri = choice?.uri ?: AlarmRingtone.defaultUri()
+        if (uri == null) {
+            Toast.makeText(this, "试听失败：没有可用的系统铃声", Toast.LENGTH_SHORT).show()
+            AlarmLog.log(this, "RINGTONE_PREVIEW_FAILED", mapOf("error" to "no_uri"))
+            return
+        }
+        try {
+            val player = MediaPlayer()
+            player.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+            )
+            player.setDataSource(this, uri)
+            player.isLooping = true
+            player.prepare()
+            player.start()
+            ringtonePreview = player
+            ringtonePreviewUri = uri.toString()
+            AlarmLog.log(
+                this,
+                "RINGTONE_PREVIEW_START",
+                mapOf(
+                    "uri" to uri.toString(),
+                    "title" to (choice?.title ?: "系统默认闹钟铃声")
+                )
+            )
+        } catch (t: Throwable) {
+            AlarmLog.log(
+                this,
+                "RINGTONE_PREVIEW_FAILED",
+                mapOf("uri" to uri.toString(), "error" to (t.message ?: t.javaClass.simpleName))
+            )
+            Toast.makeText(
+                this,
+                "试听失败：${t.message ?: "无法播放此铃声"}",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    private fun stopRingtonePreview(reason: String) {
+        val player = ringtonePreview ?: return
+        ringtonePreview = null
+        val uri = ringtonePreviewUri
+        ringtonePreviewUri = null
+        runCatching { if (player.isPlaying) player.stop() }
+        runCatching { player.reset() }
+        runCatching { player.release() }
+        AlarmLog.log(
+            this,
+            "RINGTONE_PREVIEW_STOP",
+            mapOf("reason" to reason, "uri" to (uri ?: ""))
+        )
     }
 
     private fun openDiagnosticsSheet() {
@@ -926,5 +1019,61 @@ class MainActivity : AppCompatActivity() {
                 onFinished?.invoke(result.rootGranted)
             }
         }.start()
+    }
+
+    private fun coordinateEvidence(
+        latitude: Double,
+        longitude: Double,
+        accuracy: String,
+        timeMillis: Long
+    ): String {
+        val time = SimpleDateFormat("HH:mm:ss", Locale.CHINA).format(Date(timeMillis))
+        val decLat = String.format(Locale.US, "%.6f", latitude)
+        val decLon = String.format(Locale.US, "%.6f", longitude)
+        val dmsLat = formatDms(latitude, "北纬", "南纬")
+        val dmsLon = formatDms(longitude, "东经", "西经")
+        val cutLat = formatTruncatedDms(latitude, "北纬", "南纬")
+        val cutLon = formatTruncatedDms(longitude, "东经", "西经")
+        return buildString {
+            append("十进制：纬度 ").append(decLat).append("，经度 ").append(decLon).append("\n")
+            append("度分秒：").append(dmsLat).append("，").append(dmsLon).append("\n")
+            append("指南针整秒显示：").append(cutLat).append("，").append(cutLon)
+            append("（按整秒截断，是同一个坐标）\n")
+            append("读取时间：").append(time).append(" · 精度 ").append(accuracy)
+        }
+    }
+
+    private fun formatDms(value: Double, positive: String, negative: String): String {
+        val hemisphere = if (value >= 0.0) positive else negative
+        val absolute = kotlin.math.abs(value)
+        var degrees = absolute.toInt()
+        val minuteFloat = (absolute - degrees) * 60.0
+        var minutes = minuteFloat.toInt()
+        var seconds = ((minuteFloat - minutes) * 60.0 * 100.0).roundToInt() / 100.0
+        if (seconds >= 60.0) {
+            seconds -= 60.0
+            minutes += 1
+        }
+        if (minutes >= 60) {
+            minutes -= 60
+            degrees += 1
+        }
+        val secondsText = if (seconds % 1.0 == 0.0) {
+            String.format(Locale.US, "%.0f", seconds)
+        } else {
+            String.format(Locale.US, "%.2f", seconds)
+        }
+        return "$hemisphere $degrees°${minutes}′${secondsText}″"
+    }
+
+    /** MIUI 指南针界面按整秒截断（不四舍五入），用于解释与十进制小数显示的秒级差异。 */
+    private fun formatTruncatedDms(value: Double, positive: String, negative: String): String {
+        val hemisphere = if (value >= 0.0) positive else negative
+        val absolute = kotlin.math.abs(value)
+        val degrees = absolute.toInt()
+        val minuteFloat = (absolute - degrees) * 60.0
+        val minutes = minuteFloat.toInt()
+        val seconds = ((minuteFloat - minutes) * 60.0).toInt()
+        return "$hemisphere $degrees°${minutes}′${seconds}″"
     }
 }

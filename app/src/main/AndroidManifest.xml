@@ -15,6 +15,11 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
 
+    <!-- 仅用于确认系统时钟的 AlarmBootInitReceiver 是否可用（可见性声明）。 -->
+    <queries>
+        <package android:name="com.android.deskclock" />
+    </queries>
+
     <application
         android:name=".App"
         android:allowBackup="true"
@@ -29,15 +34,6 @@
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTop" />
-
-        <activity
-            android:name=".AlarmAlertActivity"
-            android:excludeFromRecents="true"
-            android:exported="false"
-            android:launchMode="singleTop"
-            android:showOnLockScreen="true"
-            android:taskAffinity=""
-            android:turnScreenOn="true" />
 
         <receiver
             android:name=".CompassLocationReceiver"

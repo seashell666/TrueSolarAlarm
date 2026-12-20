@@ -1,5 +1,6 @@
 package com.beike.truesolaralarm.xposed
 
+import android.app.KeyguardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -27,6 +28,14 @@ class ClockEntryHook : IXposedHookLoadPackage {
         private const val CLOCK_PKG = "com.android.deskclock"
         private const val APP_PKG = "com.beike.truesolaralarm"
         private const val ENTRY_TITLE = "真太阳时"
+
+        /** 把本应用的到点请求转交给系统时钟原生 AlarmService（全屏响铃 UI 由系统自己启动）。 */
+        private const val NATIVE_ALARM_ACTION = "com.beike.truesolaralarm.TRIGGER_NATIVE_ALARM"
+        private const val CLOCK_ALARM_SERVICE = "com.android.deskclock.alarm.alert.AlarmService"
+        private const val CLOCK_ALARM_ALERT_ACTION = "com.android.deskclock.ALARM_ALERT"
+        private const val ALARM_RAW_DATA = "intent.extra.alarm_raw"
+        private const val KEY_ALARM_USER_ID = "alarm_user_id"
+        private const val NATIVE_ALARM_ID = 0x54534C41 // 与 NativeSystemAlarm 中的伪造闹钟 ID 一致
 
         /** 不与时钟自身资源 ID 冲突的固定菜单 ID。 */
         private const val ITEM_ID = 0x54534C31 // "TSL1"
@@ -56,6 +65,32 @@ class ClockEntryHook : IXposedHookLoadPackage {
                 }
             }
             return null
+        }
+
+        private fun startNativeAlarmService(context: Context, triggerIntent: Intent) {
+            val raw = triggerIntent.getByteArrayExtra(ALARM_RAW_DATA)
+            if (raw == null || raw.isEmpty()) {
+                log("native alarm ignored: empty alarm_raw")
+                return
+            }
+            val serviceIntent = Intent().apply {
+                component = ComponentName(CLOCK_PKG, CLOCK_ALARM_SERVICE)
+                action = CLOCK_ALARM_ALERT_ACTION
+                putExtra(ALARM_RAW_DATA, raw)
+                putExtra(KEY_ALARM_USER_ID, 0)
+            }
+            try {
+                context.startForegroundService(serviceIntent)
+                log("native AlarmService startForegroundService requested (${raw.size} bytes)")
+            } catch (t: Throwable) {
+                log("native AlarmService startForegroundService failed: ${t.javaClass.simpleName}: ${t.message}")
+                try {
+                    context.startService(serviceIntent)
+                    log("native AlarmService fallback startService requested")
+                } catch (t2: Throwable) {
+                    log("native AlarmService startService failed: ${t2.javaClass.simpleName}: ${t2.message}")
+                }
+            }
         }
 
         private fun findSettingsItem(menu: Menu, context: Context?): MenuItem? {
@@ -242,5 +277,92 @@ class ClockEntryHook : IXposedHookLoadPackage {
             MenuItem::class.java,
             clickHook
         )
+
+        // 复用系统时钟自己的响铃链路：拦截发往 AlarmBootInitReceiver 的专用广播，
+        // 在时钟进程内启动其原生 AlarmService；原有启动/闹钟初始化广播不受影响。
+        try {
+            XposedHelpers.findAndHookMethod(
+                "com.android.deskclock.AlarmBootInitReceiver",
+                classLoader,
+                "onReceive",
+                Context::class.java,
+                Intent::class.java,
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        try {
+                            val triggerIntent = param.args.getOrNull(1) as? Intent ?: return
+                            if (triggerIntent.action != NATIVE_ALARM_ACTION) return
+                            val context = param.args.getOrNull(0) as? Context ?: return
+                            param.result = null
+                            startNativeAlarmService(context, triggerIntent)
+                        } catch (t: Throwable) {
+                            log("native alarm hook failed: ${t.javaClass.simpleName}: ${t.message}")
+                        }
+                    }
+                }
+            )
+            log("hooked com.android.deskclock.AlarmBootInitReceiver.onReceive")
+        } catch (t: Throwable) {
+            log("skip AlarmBootInitReceiver.onReceive: ${t.javaClass.simpleName}")
+        }
+
+        // 系统时钟在“亮屏且未锁屏”时只弹通知、不主动开全屏响铃页；
+        // 我们自己的到点闹钟需要像锁屏响铃一样始终占满屏幕。
+        // 在时钟原生 AlarmService 处理完本应用闹钟后，调用它自己的 startActivity(Context, Alarm)
+        // 启动原生 AlarmAlertFullScreenActivity（界面、铃声、上滑关闭全部是系统原版）。
+        try {
+            val alarmClass = classLoader.loadClass("com.android.deskclock.Alarm")
+            val serviceClass = classLoader.loadClass("com.android.deskclock.alarm.alert.AlarmService")
+            XposedHelpers.findAndHookMethod(
+                serviceClass,
+                "handleAlarm",
+                alarmClass,
+                Boolean::class.javaPrimitiveType,
+                object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        try {
+                            val alarm = param.args.getOrNull(0) ?: return
+                            val alarmId = XposedHelpers.getIntField(alarm, "id")
+                            if (alarmId != NATIVE_ALARM_ID) return
+                            val context = param.thisObject as? Context ?: return
+                            // 把本应用“自动停止”设置映射到系统闹钟自己的超时关闭机制。
+                            // 时钟原生默认 10 分钟；这里重设 mAlertTimeout 并重新注册它的超时消息。
+                            val skipValue = (alarm.javaClass.getField("skipTime").get(alarm) as? Long ?: 0L).toInt()
+                            val timeoutMinutes = if (skipValue > 0) skipValue else -1
+                            val timeoutField = param.thisObject.javaClass.getDeclaredField("mAlertTimeout")
+                            timeoutField.isAccessible = true
+                            timeoutField.setInt(param.thisObject, timeoutMinutes)
+                            val registerTimeout = param.thisObject.javaClass.getDeclaredMethod(
+                                "registerTimeoutHandler",
+                                alarmClass
+                            )
+                            registerTimeout.isAccessible = true
+                            registerTimeout.invoke(param.thisObject, alarm)
+                            log("native alarm auto-stop configured: ${if (timeoutMinutes > 0) "${timeoutMinutes}min" else "continuous"}")
+                            val keyguard = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                            val locked = keyguard?.inKeyguardRestrictedInputMode() == true
+                            if (!locked) {
+                                val method = param.thisObject.javaClass.getDeclaredMethod(
+                                    "startActivity",
+                                    Context::class.java,
+                                    alarm.javaClass
+                                )
+                                method.isAccessible = true
+                                method.invoke(param.thisObject, context, alarm)
+                                log("native full-screen activity requested for unlocked screen")
+                            } else {
+                                log("keyguard locked; native AlarmService opens full-screen activity itself")
+                            }
+                        } catch (t: Throwable) {
+                            val cause = t.cause ?: t
+                            log("ensure full-screen activity failed: ${cause.javaClass.simpleName}: ${cause.message}")
+                        }
+                    }
+                }
+            )
+            log("hooked com.android.deskclock.alarm.alert.AlarmService.handleAlarm")
+        } catch (t: Throwable) {
+            log("skip AlarmService.handleAlarm: ${t.javaClass.simpleName}")
+        }
     }
 }

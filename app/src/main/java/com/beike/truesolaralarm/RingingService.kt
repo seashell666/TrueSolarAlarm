@@ -58,16 +58,17 @@ class RingingService : Service() {
     }
 
     private fun startForegroundNotification(source: Intent?) {
-        val fullScreenIntent = Intent(this, AlarmAlertActivity::class.java).apply {
+        // 本服务只用于静默自检和系统时钟不可用时的兜底停止入口；
+        // 正常的到点响铃和全屏/锁屏界面完全复用系统时钟原生 AlarmService。
+        val contentIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_CLEAR_TOP or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP
-            source?.extras?.let { putExtras(it) }
         }
-        val fullScreenPi = PendingIntent.getActivity(
+        val contentPi = PendingIntent.getActivity(
             this,
             FULLSCREEN_REQUEST,
-            fullScreenIntent,
+            contentIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
@@ -83,7 +84,7 @@ class RingingService : Service() {
         val text = if (silentTest) {
             "这是不响铃、不震动的调度测试，将在数秒后自动关闭。"
         } else {
-            "点击打开闹钟页面，或点停止结束铃声"
+            "点击打开应用，或点停止结束铃声"
         }
         val bigText = if (silentTest) {
             "静默测试已触发。${source?.getStringExtra(AlarmScheduler.EXTRA_BEIJING_TIME) ?: ""}"
@@ -101,11 +102,10 @@ class RingingService : Service() {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(!silentTest)
             .setAutoCancel(silentTest)
-            .setContentIntent(fullScreenPi)
+            .setContentIntent(contentPi)
 
         if (!silentTest) {
-            builder.setFullScreenIntent(fullScreenPi, true)
-                .addAction(R.drawable.ic_alarm, "停止响铃", stopPi)
+            builder.addAction(R.drawable.ic_alarm, "停止响铃", stopPi)
         }
 
         val notification = builder.build()

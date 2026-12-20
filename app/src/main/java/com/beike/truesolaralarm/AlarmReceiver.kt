@@ -37,10 +37,33 @@ class AlarmReceiver : BroadcastReceiver() {
             )
         )
 
+        if (silent) {
+            // 静默自检仍走本应用的静音播放器：验证解码/前台服务/通知链路，但完全无声。
+            startRingingService(context, intent, silent = true)
+        } else {
+            // 正式响铃（含非静默测试）直接交给 MIUI 系统时钟原生响铃服务与全屏界面，
+            // 不再使用本应用自建的响铃页。
+            val nativeStarted = NativeSystemAlarm.trigger(context)
+            if (nativeStarted) {
+                AlarmLog.log(context, "NATIVE_ALARM_DISPATCHED")
+            } else {
+                // 仅当系统时钟不可用时才回退到本应用的带停止按钮的前台通知，不再弹自建全屏页。
+                AlarmLog.log(context, "NATIVE_ALARM_FALLBACK_TO_RINGING_SERVICE")
+                startRingingService(context, intent, silent = false)
+            }
+        }
+
+        if (!isTest) {
+            // 一次性闹钟触发后立即排下一天；setAlarmClock 不使用重复间隔，避免 EoT 漂移。
+            AlarmScheduler.scheduleNext(context, "after_fire")
+        }
+    }
+
+    private fun startRingingService(context: Context, source: Intent, silent: Boolean) {
         val serviceIntent = Intent(context, RingingService::class.java).apply {
-            putExtras(intent)
-            // Receiver 会把“测试默认静默”的推导结果显式传给 Service，
-            // 避免直接广播未带 silent extra 时 Service 按正式闹钟响铃。
+            putExtras(source)
+            // Receiver 会把静默推导结果显式传给 Service，避免直接广播未带 silent extra
+            // 时 Service 按正式闹钟响铃。
             putExtra(AlarmScheduler.EXTRA_SILENT, silent)
         }
         try {
@@ -49,26 +72,8 @@ class AlarmReceiver : BroadcastReceiver() {
             AlarmLog.log(
                 context,
                 "START_RINGING_SERVICE_FAILED",
-                mapOf("error" to t.message, "silent" to silent)
+                mapOf("error" to t.message)
             )
-            if (!silent) {
-                runCatching {
-                    val alertIntent = Intent(context, AlarmAlertActivity::class.java).apply {
-                        addFlags(
-                            Intent.FLAG_ACTIVITY_NEW_TASK or
-                                Intent.FLAG_ACTIVITY_CLEAR_TOP
-                        )
-                        putExtras(intent)
-                        putExtra(AlarmScheduler.EXTRA_SILENT, false)
-                    }
-                    context.startActivity(alertIntent)
-                }
-            }
-        }
-
-        if (!isTest) {
-            // 一次性闹钟触发后立即排下一天；setAlarmClock 不使用重复间隔，避免 EoT 漂移。
-            AlarmScheduler.scheduleNext(context, "after_fire")
         }
     }
 }

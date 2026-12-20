@@ -1,5 +1,31 @@
 # 更新日志
 
+## v1.6.0 — 2026-12-21
+
+### 复用系统时钟原生响铃界面
+
+- 删除自建 `AlarmAlertActivity`；响铃时通过新增的 `NativeSystemAlarm` 把铃声、震动、音量与自动停止分钟数写入系统 `Alarm` 数据，交给 MIUI 系统时钟原生 `AlarmService` 播放。
+- Vector 模块在时钟进程内启动原生 `AlarmService`，并在亮屏解锁状态下通过 `AlarmService.handleAlarm` 后置 hook 主动拉起原生全屏 `AlarmAlertFullScreenActivity`；锁屏状态继续由系统原生链路拉起。
+- 全屏页占满屏幕，上滑关闭后会停止系统 `AlarmService`；系统通知仍可作为备用“关闭闹钟”入口。仅在系统时钟不可用时回退到带停止按钮的前台通知。
+- 应用内“自动停止”分钟数通过 `Alarm.skipTime` 传给模块，重设系统闹钟的 `mAlertTimeout` 并重新注册超时关闭；0 表示持续响铃。
+
+### MIUI 中文铃声与试听
+
+- 重写 `AlarmRingtone`：直接查询 `MediaStore` 内部音频中 `IS_ALARM=1 OR IS_RINGTONE=1`，使用与系统时钟一致的 35 项中文名与顺序，列表标题格式为“中文名 · 时长”，实测 `choices=36 system=35`（系统默认 + 35 个系统铃声）。
+- 铃声弹窗点击单选立即循环试听；切换铃声、取消/返回/关闭弹窗、点击确定或销毁页面都会停止上一首。
+- 到点响铃由系统时钟原生服务播放所选铃声，打不开时回退系统默认铃声。
+
+### 指南针经纬度展示
+
+- 确认应用实际读取小米指南针 `miui_compass` 定位；弹窗同时显示十进制、度分秒、MIUI 指南针整秒截断说明、来源与读取时间，解释 `114.120250 / 23.142370` 与指南针 `114°7'12" / 23°8'32"` 的差异。
+
+### 真机验证（f2cf833f）
+
+- `testDebugUnitTest` 与 `assembleDebug` 通过，产物 `TrueSolarAlarm-v1.6.0-debug.apk`（versionCode 10）。
+- 铃声列表显示 36 项，选择“风与风铃”保存成功；试听、切换、取消停止日志完整。
+- 锁屏与亮屏解锁状态均成功打开原生 `AlarmAlertFullScreenActivity`；上滑关闭后日志出现 `User manually dismissed`、`AlarmService onDestroy finish`。
+- 自动停止设为 1 分钟时，日志出现 `native alarm auto-stop configured: 1min`，60 秒后系统自动 `dismiss/snooze alarm/timer with timeout` 并关闭全屏页。
+
 ## v1.5.0 — 2026-12-20
 
 ### 系统闹钟铃声与界面调整

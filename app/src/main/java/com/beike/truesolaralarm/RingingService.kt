@@ -1,0 +1,243 @@
+package com.beike.truesolaralarm
+
+import android.app.Notification
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
+import android.media.MediaPlayer
+import android.media.RingtoneManager
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import androidx.core.app.NotificationCompat
+
+class RingingService : Service() {
+
+    private var player: MediaPlayer? = null
+    private var vibrator: Vibrator? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private val handler = Handler(Looper.getMainLooper())
+    private var autoStopRunnable: Runnable? = null
+    private var silentTest = false
+    private var stopped = false
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            stopAlarm()
+            return START_NOT_STICKY
+        }
+
+        silentTest = intent?.getBooleanExtra(AlarmScheduler.EXTRA_SILENT, false) ?: false
+        startForegroundNotification(intent)
+        if (!silentTest) {
+            acquireWakeLock()
+            startSound()
+            startVibration()
+        }
+        scheduleAutoStop()
+        AlarmLog.log(
+            this,
+            "RINGING_SERVICE_START",
+            mapOf("silent" to silentTest, "autoStopMs" to if (silentTest) SILENT_TEST_AUTO_STOP_MS else null)
+        )
+        return START_STICKY
+    }
+
+    private fun startForegroundNotification(source: Intent?) {
+        val fullScreenIntent = Intent(this, AlarmAlertActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
+            source?.extras?.let { putExtras(it) }
+        }
+        val fullScreenPi = PendingIntent.getActivity(
+            this,
+            FULLSCREEN_REQUEST,
+            fullScreenIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val stopIntent = Intent(this, RingingService::class.java).setAction(ACTION_STOP)
+        val stopPi = PendingIntent.getService(
+            this,
+            STOP_REQUEST,
+            stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val title = if (silentTest) "静默测试触发成功" else "博罗真太阳时 23:00"
+        val text = if (silentTest) {
+            "这是不响铃、不震动的调度测试，将在数秒后自动关闭。"
+        } else {
+            "点击打开闹钟页面，或点停止结束铃声"
+        }
+        val bigText = if (silentTest) {
+            "静默测试已触发。${source?.getStringExtra(AlarmScheduler.EXTRA_BEIJING_TIME) ?: ""}"
+        } else {
+            "真太阳时已到 23:00。${source?.getStringExtra(AlarmScheduler.EXTRA_BEIJING_TIME) ?: ""}"
+        }
+
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_alarm)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(bigText))
+            .setPriority(if (silentTest) NotificationCompat.PRIORITY_LOW else NotificationCompat.PRIORITY_MAX)
+            .setCategory(if (silentTest) NotificationCompat.CATEGORY_SERVICE else NotificationCompat.CATEGORY_ALARM)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(!silentTest)
+            .setAutoCancel(silentTest)
+            .setContentIntent(fullScreenPi)
+
+        if (!silentTest) {
+            builder.setFullScreenIntent(fullScreenPi, true)
+                .addAction(R.drawable.ic_alarm, "停止响铃", stopPi)
+        }
+
+        val notification = builder.build()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun startSound() {
+        releasePlayer()
+        val config = Prefs.load(this)
+        val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+
+        try {
+            player = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                )
+                setDataSource(this@RingingService, uri)
+                isLooping = true
+                val volume = config.volume.coerceIn(0.05f, 1f)
+                setVolume(volume, volume)
+                setOnErrorListener { _, what, extra ->
+                    AlarmLog.log(
+                        this@RingingService,
+                        "MEDIA_PLAYER_ERROR",
+                        mapOf("what" to what, "extra" to extra)
+                    )
+                    false
+                }
+                prepare()
+                start()
+            }
+        } catch (t: Throwable) {
+            AlarmLog.log(this, "RINGTONE_START_FAILED", mapOf("error" to t.message))
+        }
+    }
+
+    private fun startVibration() {
+        if (!Prefs.load(this).vibrate) return
+        val pattern = longArrayOf(0, 700, 500, 700, 500)
+        vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val vm = getSystemService(VibratorManager::class.java)
+            vm?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            getSystemService(Vibrator::class.java)
+        }
+        vibrator?.vibrate(VibrationEffect.createWaveform(pattern, 0))
+    }
+
+    private fun acquireWakeLock() {
+        try {
+            val pm = getSystemService(PowerManager::class.java)
+            wakeLock = pm?.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "TrueSolarAlarm:ringing"
+            )
+            wakeLock?.acquire(WAKE_LOCK_TIMEOUT_MS)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun scheduleAutoStop() {
+        if (silentTest) {
+            val runnable = Runnable { stopAlarm() }
+            autoStopRunnable = runnable
+            handler.postDelayed(runnable, SILENT_TEST_AUTO_STOP_MS)
+            return
+        }
+
+        val minutes = Prefs.load(this).ringMinutes
+        if (minutes <= 0) return
+        val runnable = Runnable { stopAlarm() }
+        autoStopRunnable = runnable
+        handler.postDelayed(runnable, minutes * 60_000L)
+    }
+
+    private fun stopAlarm() {
+        if (stopped) return
+        stopped = true
+        AlarmLog.log(this, if (silentTest) "SILENT_TEST_STOPPED" else "ALARM_STOPPED")
+        autoStopRunnable?.let { handler.removeCallbacks(it) }
+        autoStopRunnable = null
+        releasePlayer()
+        try {
+            vibrator?.cancel()
+        } catch (_: Throwable) {
+        }
+        vibrator = null
+        try {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        } catch (_: Throwable) {
+        }
+        wakeLock = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun releasePlayer() {
+        try {
+            player?.let {
+                if (it.isPlaying) it.stop()
+                it.reset()
+                it.release()
+            }
+        } catch (_: Throwable) {
+        } finally {
+            player = null
+        }
+    }
+
+    override fun onDestroy() {
+        stopAlarm()
+        super.onDestroy()
+    }
+
+    companion object {
+        const val CHANNEL_ID = "true_solar_alarm_ring"
+        const val ACTION_STOP = "com.beike.truesolaralarm.STOP_RINGING"
+        private const val NOTIFICATION_ID = 23001
+        private const val FULLSCREEN_REQUEST = 23002
+        private const val STOP_REQUEST = 23003
+        private const val WAKE_LOCK_TIMEOUT_MS = 30L * 60L * 1000L
+        private const val SILENT_TEST_AUTO_STOP_MS = 8_000L
+    }
+}

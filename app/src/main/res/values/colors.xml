@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="paper">#FBF8FF</color>
+    <color name="ink">#2B2338</color>
+    <color name="ink2">#6A6079</color>
+    <color name="ink3">#A296B2</color>
+    <color name="purple">#8B76D9</color>
+    <color name="purple_deep">#6E58BE</color>
+    <color name="purple_hi">#9C87E5</color>
+    <color name="lilac">#F3ECFE</color>
+    <color name="lilac2">#E9DFFB</color>
+    <color name="red">#D2505C</color>
+    <color name="red_deep">#B43644</color>
+    <color name="red_wash">#FCEBED</color>
+    <color name="green">#2E9A6B</color>
+    <color name="gold">#F7C325</color>
+    <color name="gold_deep">#E0A10C</color>
+    <color name="card_stroke">#1A7860AA</color>
+    <color name="white">#FFFFFF</color>
+    <color name="ic_launcher_background">#F3ECFE</color>
+</resources>

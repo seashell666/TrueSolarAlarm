@@ -1,0 +1,6 @@
+id=true_solar_alarm_root_helper
+name=True Solar Alarm Root Helper
+version=v1.0.0
+versionCode=1
+author=Beike
+description=开机后为博罗真太阳闹钟补授通知、精确闹钟、全屏 Intent 和 Doze 白名单。不参与时间计算。

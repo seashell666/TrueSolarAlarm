@@ -1,0 +1,20 @@
+# Gradle / Android Studio
+.gradle/
+build/
+app/build/
+local.properties
+*.iml
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# 构建日志与本地打包产物
+build-*.log
+*.apk
+*.aab
+*.zip
+
+# 测试截图和临时导出
+test-*.png
+/sdcard/

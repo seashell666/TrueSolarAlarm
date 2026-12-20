@@ -2,6 +2,7 @@ package com.beike.truesolaralarm
 
 import android.content.ComponentName
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -10,48 +11,47 @@ import android.view.Gravity
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.google.android.material.switchmaterial.SwitchMaterial
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.math.roundToInt
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var swEnabled: SwitchMaterial
-    private lateinit var etLongitude: EditText
-    private lateinit var etLatitude: EditText
-    private lateinit var etRingMinutes: EditText
-    private lateinit var seekVolume: SeekBar
-    private lateinit var tvVolume: TextView
-    private lateinit var swVibrate: SwitchMaterial
-    private lateinit var tvNext: TextView
-    private lateinit var tvCalc: TextView
-    private lateinit var tvPermission: TextView
-    private lateinit var tvLog: TextView
-    private lateinit var btnRoot: Button
-    private var rootRequesting = false
+    private lateinit var statusPill: TextView
+    private lateinit var heroTime: TextView
+    private lateinit var heroDate: TextView
+    private lateinit var heroExact: TextView
+    private lateinit var correctionText: TextView
+    private lateinit var ringSummary: TextView
+    private lateinit var permissionSummary: TextView
+    private lateinit var coordinateBadge: TextView
+    private lateinit var footerText: TextView
 
-    private val notificationPermission =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) {
-            refreshInfo()
-            window.decorView.postDelayed({ maybeAutoRequestRoot() }, 500L)
-        }
+    private var suppressSwitch = true
+    private var rootRequesting = false
+    private var rootProgressDialog: AlertDialog? = null
+
+    private val dateFormatter = DateTimeFormatter.ofPattern("M月d日 EEEE", Locale.CHINA)
+    private val hourMinuteFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.CHINA)
+    private val exactFormatter = DateTimeFormatter.ofPattern("HH:mm:ss.SSS", Locale.CHINA)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val notificationDialogRequested = requestNotificationPermissionIfNeeded()
         buildUi()
-        loadToUi()
         refreshInfo()
-        if (!notificationDialogRequested) {
-            window.decorView.postDelayed({ maybeAutoRequestRoot() }, 700L)
-        }
+        // 不再先弹运行时权限框；首次启动直接请求 Magisk，Root 成功后由脚本批量授权。
+        window.decorView.postDelayed({ maybeAutoRequestRoot() }, 500L)
     }
 
     override fun onResume() {
@@ -66,143 +66,156 @@ class MainActivity : AppCompatActivity() {
         refreshInfo()
     }
 
-    private fun buildUi() {
-        val density = resources.displayMetrics.density
-        fun dp(v: Int) = (v * density).toInt()
+    private fun dp(value: Float): Int =
+        (value * resources.displayMetrics.density).roundToInt()
 
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(20), dp(18), dp(28))
-        }
+    private fun color(res: Int): Int = ContextCompat.getColor(this, res)
 
-        fun text(
-            value: String,
-            size: Float = 14f,
-            color: Int = R.color.ink2,
-            bold: Boolean = false
-        ) = TextView(this).apply {
-            text = value
-            textSize = size
-            setTextColor(ContextCompat.getColor(this@MainActivity, color))
-            if (bold) paint.isFakeBoldText = true
-        }
+    private fun text(
+        value: String = "",
+        size: Float = 14f,
+        colorRes: Int = R.color.ink2,
+        bold: Boolean = false
+    ): TextView = TextView(this).apply {
+        text = value
+        textSize = size
+        setTextColor(color(colorRes))
+        if (bold) paint.isFakeBoldText = true
+    }
 
-        fun card(): LinearLayout = LinearLayout(this).apply {
+    private fun card(paddingHorizontal: Float = 20f, paddingVertical: Float = 20f): LinearLayout =
+        LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_card)
-            setPadding(dp(18), dp(16), dp(18), dp(16))
-            val lp = LinearLayout.LayoutParams(
+            setPadding(dp(paddingHorizontal), dp(paddingVertical), dp(paddingHorizontal), dp(paddingVertical))
+            layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-            lp.bottomMargin = dp(14)
-            layoutParams = lp
+            ).apply { bottomMargin = dp(14f) }
+            clipToOutline = true
         }
 
-        fun primaryButton(label: String, onClick: () -> Unit): Button = Button(this).apply {
-            text = label
-            textSize = 15f
-            paint.isFakeBoldText = true
-            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.white))
-            background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_primary_button)
-            stateListAnimator = null
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-            setOnClickListener { onClick() }
-            val lp = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-            lp.bottomMargin = dp(10)
-            layoutParams = lp
+    private fun divider(horizontalInset: Float = 0f): View = View(this).apply {
+        setBackgroundColor(color(R.color.line))
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            dp(1f)
+        ).apply {
+            marginStart = dp(horizontalInset)
+            marginEnd = dp(horizontalInset)
         }
+    }
 
-        val title = text("博罗真太阳闹钟", 26f, R.color.ink, true)
-        root.addView(title)
-        root.addView(text("每天对准博罗当地真太阳时 23:00，而不是北京时间 23:00", 13f, R.color.ink3))
+    private fun primaryButton(label: String, onClick: () -> Unit = {}): Button = Button(this).apply {
+        text = label
+        textSize = 16f
+        paint.isFakeBoldText = true
+        setTextColor(color(R.color.white))
+        background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_primary_button)
+        stateListAnimator = null
+        minHeight = dp(56f)
+        setPadding(dp(18f), dp(15f), dp(18f), dp(15f))
+        setOnClickListener { onClick() }
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+    }
 
-        // 状态卡
-        val statusCard = card()
-        swEnabled = SwitchMaterial(this).apply { text = "启用每日闹钟"; textSize = 16f }
-        statusCard.addView(swEnabled)
-        tvNext = text("", 18f, R.color.purple_deep, true)
-        tvNext.setPadding(0, dp(10), 0, dp(4))
-        statusCard.addView(tvNext)
-        tvCalc = text("", 13f, R.color.ink2)
-        statusCard.addView(tvCalc)
-        root.addView(statusCard)
+    private fun iconTile(iconRes: Int): ImageView = ImageView(this).apply {
+        setImageResource(iconRes)
+        imageTintList = ColorStateList.valueOf(color(R.color.red_deep))
+        background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_icon_tile_red)
+        scaleType = ImageView.ScaleType.CENTER_INSIDE
+        setPadding(dp(11f), dp(11f), dp(11f), dp(11f))
+        layoutParams = LinearLayout.LayoutParams(dp(46f), dp(46f)).apply {
+            marginEnd = dp(14f)
+        }
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
 
-        // 参数卡
-        val paramCard = card()
-        paramCard.addView(text("地点与响铃", 16f, R.color.ink, true))
-        etLongitude = edit("经度，例如 114.28")
-        etLatitude = edit("纬度，例如 23.17")
-        etRingMinutes = edit("自动停止分钟数，0 表示持续到手动关闭")
-        etRingMinutes.inputType = android.text.InputType.TYPE_CLASS_NUMBER
-        paramCard.addView(label("经度"))
-        paramCard.addView(etLongitude)
-        paramCard.addView(label("纬度"))
-        paramCard.addView(etLatitude)
-        paramCard.addView(label("音量"))
-
-        seekVolume = SeekBar(this).apply { max = 100; progress = 85 }
-        tvVolume = text("85%", 13f, R.color.purple_deep, true)
-        seekVolume.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                tvVolume.text = "$progress%"
+    private fun styleDialogButtons(dialog: AlertDialog) {
+        listOf(
+            AlertDialog.BUTTON_POSITIVE,
+            AlertDialog.BUTTON_NEGATIVE,
+            AlertDialog.BUTTON_NEUTRAL
+        ).forEach { which ->
+            dialog.getButton(which)?.apply {
+                textSize = 15f
+                minHeight = dp(52f)
+                setPadding(dp(16f), dp(10f), dp(16f), dp(10f))
             }
-            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-        })
-        paramCard.addView(seekVolume)
-        paramCard.addView(tvVolume)
-
-        swVibrate = SwitchMaterial(this).apply { text = "响铃时震动"; textSize = 14f }
-        paramCard.addView(swVibrate)
-        paramCard.addView(label("自动停止"))
-        paramCard.addView(etRingMinutes)
-
-        paramCard.addView(primaryButton("保存并重算下一次闹钟") { saveAndSchedule() })
-        root.addView(paramCard)
-
-        // 测试与权限
-        val actionCard = card()
-        actionCard.addView(text("测试与保活", 16f, R.color.ink, true))
-        btnRoot = primaryButton("一键 Root 授权并修复权限（首次会弹 Magisk）") {
-            requestRootPermissions()
         }
-        actionCard.addView(btnRoot)
-        actionCard.addView(primaryButton("2 分钟后静默测试（不响铃）") {
-            AlarmScheduler.scheduleTest(this, 120_000L, silent = true)
-            Toast.makeText(this, "已安排 2 分钟后的静默测试", Toast.LENGTH_SHORT).show()
-            AlarmLog.log(this, "USER_CLICK_SILENT_TEST_2MIN")
-        })
-        actionCard.addView(primaryButton("立即静默测试（不响铃/不震动）") {
-            val intent = Intent(this, RingingService::class.java)
-                .putExtra(AlarmScheduler.EXTRA_SILENT, true)
-            startForegroundService(intent)
-            AlarmLog.log(this, "USER_CLICK_SILENT_TEST_NOW")
-        })
-        actionCard.addView(primaryButton("申请精确闹钟权限") { openExactAlarmSettings() })
-        actionCard.addView(primaryButton("申请电池不优化") { openBatteryOptimization() })
-        actionCard.addView(primaryButton("打开 MIUI 自启动设置") { openMiuiAutoStart() })
-        actionCard.addView(primaryButton("打开应用详情/通知设置") { openAppDetails() })
-        tvPermission = text("", 13f, R.color.ink2)
-        actionCard.addView(tvPermission)
-        root.addView(actionCard)
+    }
 
-        // 日志
-        val logCard = card()
-        logCard.addView(text("触发日志", 16f, R.color.ink, true))
-        logCard.addView(text(AlarmLog.path(this), 11f, R.color.ink3))
-        tvLog = TextView(this).apply {
-            textSize = 11f
-            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.ink2))
-            typeface = android.graphics.Typeface.MONOSPACE
-            setTextIsSelectable(true)
-            setPadding(0, dp(10), 0, 0)
+    private fun fillDialogButton(button: Button?, primary: Boolean) {
+        button ?: return
+        button.textSize = 16f
+        button.paint.isFakeBoldText = true
+        button.minHeight = dp(54f)
+        button.setPadding(dp(16f), dp(13f), dp(16f), dp(13f))
+        button.stateListAnimator = null
+        button.minWidth = dp(128f)
+        // AlertDialog 的按钮实际是 MaterialButton，直接替换 background drawable 可能被忽略；
+        // 用 backgroundTintList + cornerRadius 才能保证红色填充真正显示。
+        button.backgroundTintList = ColorStateList.valueOf(
+            color(if (primary) R.color.red_deep else R.color.gray_wash)
+        )
+        button.setTextColor(color(if (primary) R.color.white else R.color.ink2))
+        (button as? com.google.android.material.button.MaterialButton)?.apply {
+            cornerRadius = dp(16f)
+            strokeWidth = 0
+            rippleColor = ColorStateList.valueOf(
+                if (primary) 0x33FFFFFF.toInt() else 0x1F2B2338
+            )
         }
-        logCard.addView(tvLog)
-        root.addView(logCard)
+        (button.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+            lp.marginStart = dp(5f)
+            lp.marginEnd = dp(5f)
+            button.layoutParams = lp
+        }
+    }
+
+    private fun fillTwoDialogButtons(dialog: AlertDialog) {
+        styleDialogButtons(dialog)
+        fillDialogButton(dialog.getButton(AlertDialog.BUTTON_NEGATIVE), false)
+        fillDialogButton(dialog.getButton(AlertDialog.BUTTON_POSITIVE), true)
+    }
+
+    private fun fillSingleDialogButton(dialog: AlertDialog) {
+        styleDialogButtons(dialog)
+        fillDialogButton(dialog.getButton(AlertDialog.BUTTON_POSITIVE), true)
+    }
+
+    private fun buildUi() {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22f), dp(24f), dp(22f), dp(28f))
+        }
+
+        root.addView(text("博罗县 · 真太阳时", 11.5f, R.color.ink3, true).apply {
+            letterSpacing = 0.08f
+        })
+        root.addView(text("23:00 闹钟", 30f, R.color.ink, true).apply {
+            letterSpacing = -0.02f
+            setPadding(0, dp(5f), 0, 0)
+        })
+        root.addView(text("按当地经度和均时差，每天自动校准", 13f, R.color.ink2).apply {
+            setPadding(0, dp(7f), 0, dp(20f))
+        })
+
+        root.addView(buildHeroCard())
+        root.addView(buildSettingsCard())
+
+        footerText = text(
+            "固定 UTC+8 · 坐标 114.280000, 23.170000\n时间计算与闹钟调度均在本机完成",
+            10.5f,
+            R.color.ink3
+        ).apply {
+            setLineSpacing(dp(3f).toFloat(), 1f)
+            setPadding(dp(4f), dp(2f), dp(4f), 0)
+        }
+        root.addView(footerText)
 
         val scroll = ScrollView(this).apply {
             isFillViewport = true
@@ -211,158 +224,607 @@ class MainActivity : AppCompatActivity() {
         setContentView(scroll)
     }
 
-    private fun label(value: String): TextView {
-        val density = resources.displayMetrics.density
-        return TextView(this).apply {
-            text = value
-            textSize = 13f
-            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.ink2))
-            setPadding(0, (10 * density).toInt(), 0, (4 * density).toInt())
+    private fun buildHeroCard(): View {
+        val hero = card(22f, 22f)
+
+        val topRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
-    }
-
-    private fun edit(hint: String): EditText {
-        val density = resources.displayMetrics.density
-        return EditText(this).apply {
-            this.hint = hint
-            textSize = 14f
-            setSingleLine(true)
-            setPadding((12 * density).toInt(), (10 * density).toInt(), (12 * density).toInt(), (10 * density).toInt())
-            background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_soft_purple)
+        statusPill = text("", 11f, R.color.red_deep, true).apply {
+            setPadding(dp(11f), dp(5f), dp(11f), dp(5f))
         }
+        topRow.addView(statusPill)
+        topRow.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+        })
+        coordinateBadge = text("114.2800°E", 11f, R.color.ink3)
+        topRow.addView(coordinateBadge)
+        hero.addView(topRow)
+
+        heroTime = text("--:--", 54f, R.color.ink, true).apply {
+            letterSpacing = -0.04f
+            setPadding(0, dp(20f), 0, 0)
+        }
+        hero.addView(heroTime)
+
+        heroDate = text("开启后自动计算", 13f, R.color.ink2)
+        hero.addView(heroDate)
+
+        heroExact = text("", 11.5f, R.color.ink3).apply {
+            setPadding(0, dp(7f), 0, 0)
+        }
+        hero.addView(heroExact)
+
+        hero.addView(divider().apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(1f)
+            ).apply { topMargin = dp(20f); bottomMargin = dp(18f) }
+        })
+
+        correctionText = text("", 12f, R.color.ink2).apply {
+            setLineSpacing(dp(4f).toFloat(), 1.15f)
+        }
+        hero.addView(correctionText)
+
+        hero.addView(divider().apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(1f)
+            ).apply { topMargin = dp(18f); bottomMargin = dp(14f) }
+        })
+
+        val switchRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val switchText = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        switchText.addView(text("每日闹钟", 15f, R.color.ink, true))
+        switchText.addView(text("触发后响铃、震动并显示提醒", 11f, R.color.ink3).apply {
+            setPadding(0, dp(4f), 0, 0)
+        })
+        switchRow.addView(switchText)
+
+        swEnabled = SwitchMaterial(this).apply {
+            thumbTintList = ColorStateList(
+                arrayOf(
+                    intArrayOf(android.R.attr.state_checked),
+                    intArrayOf()
+                ),
+                intArrayOf(color(R.color.red_deep), color(R.color.white))
+            )
+            trackTintList = ColorStateList(
+                arrayOf(
+                    intArrayOf(android.R.attr.state_checked),
+                    intArrayOf()
+                ),
+                intArrayOf(0x55D2505C, 0x222B2338)
+            )
+            setOnCheckedChangeListener { _, checked ->
+                if (!suppressSwitch) onEnabledChanged(checked)
+            }
+        }
+        switchRow.addView(swEnabled)
+        hero.addView(switchRow)
+
+        return hero
     }
 
-    private fun loadToUi() {
-        val cfg = Prefs.load(this)
-        swEnabled.isChecked = cfg.enabled
-        etLongitude.setText(cfg.longitude.toString())
-        etLatitude.setText(cfg.latitude.toString())
-        etRingMinutes.setText(cfg.ringMinutes.toString())
-        seekVolume.progress = (cfg.volume * 100).toInt()
-        tvVolume.text = "${seekVolume.progress}%"
-        swVibrate.isChecked = cfg.vibrate
-    }
+    private fun buildSettingsCard(): View {
+        val settings = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_card)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(14f) }
+            clipToOutline = true
+        }
 
-    private fun saveAndSchedule() {
-        val lon = etLongitude.text.toString().toDoubleOrNull() ?: 114.28
-        val lat = etLatitude.text.toString().toDoubleOrNull() ?: 23.17
-        val minutes = etRingMinutes.text.toString().toIntOrNull()?.coerceAtLeast(0) ?: 0
-        val config = AlarmConfig(
-            enabled = swEnabled.isChecked,
-            longitude = lon,
-            latitude = lat,
-            volume = seekVolume.progress / 100f,
-            vibrate = swVibrate.isChecked,
-            ringMinutes = minutes
+        ringSummary = text("", 12f, R.color.ink3)
+        settings.addView(
+            settingsRow("响铃与位置", ringSummary, R.drawable.ic_row_alarm) {
+                openAlarmSettings()
+            }
         )
-        Prefs.save(this, config)
+        settings.addView(divider(18f))
+
+        permissionSummary = text("", 12f, R.color.ink3)
+        settings.addView(
+            settingsRow("权限与保活", permissionSummary, R.drawable.ic_row_shield) {
+                openPermissionSheet()
+            }
+        )
+        settings.addView(divider(18f))
+
+        settings.addView(
+            settingsRow(
+                "静默测试与日志",
+                text("不发声验证调度", 12f, R.color.ink3),
+                R.drawable.ic_row_log
+            ) { openDiagnosticsSheet() }
+        )
+
+        return settings
+    }
+
+    private fun settingsRow(
+        title: String,
+        valueView: TextView,
+        iconRes: Int,
+        onClick: () -> Unit
+    ): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(76f)
+            setPadding(dp(18f), dp(18f), dp(16f), dp(18f))
+            isClickable = true
+            setOnClickListener { onClick() }
+            val outValue = android.util.TypedValue()
+            theme.resolveAttribute(android.R.attr.selectableItemBackground, outValue, true)
+            setBackgroundResource(outValue.resourceId)
+        }
+
+        row.addView(iconTile(iconRes))
+
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        column.addView(text(title, 16f, R.color.ink, true))
+        valueView.apply {
+            setPadding(0, dp(5f), 0, 0)
+            maxLines = 2
+            setLineSpacing(dp(2f).toFloat(), 1.1f)
+        }
+        column.addView(valueView)
+        row.addView(column)
+
+        val chevron = ImageView(this).apply {
+            setImageResource(R.drawable.ic_chevron_right)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            layoutParams = LinearLayout.LayoutParams(dp(22f), dp(22f)).apply {
+                marginStart = dp(10f)
+            }
+        }
+        row.addView(chevron)
+        return row
+    }
+
+    private fun refreshInfo() {
+        val cfg = Prefs.load(this)
+        val next = if (cfg.enabled) {
+            try {
+                SolarTimeCalculator.nextSchedule(
+                    longitude = cfg.longitude,
+                    latitude = cfg.latitude
+                )
+            } catch (_: Throwable) {
+                null
+            }
+        } else null
+
+        coordinateBadge.text = "${String.format(Locale.US, "%.4f", cfg.longitude)}°E"
+        footerText.text =
+            "固定 UTC+8 · 坐标 ${String.format(Locale.US, "%.6f", cfg.longitude)}, " +
+                "${String.format(Locale.US, "%.6f", cfg.latitude)}\n" +
+                "时间计算与闹钟调度均在本机完成"
+
+        suppressSwitch = true
+        swEnabled.isChecked = cfg.enabled
+        suppressSwitch = false
+
+        if (cfg.enabled) {
+            statusPill.text = "已启用"
+            statusPill.setBackgroundResource(R.drawable.bg_status_on)
+            statusPill.setTextColor(color(R.color.red_deep))
+        } else {
+            statusPill.text = "已关闭"
+            statusPill.setBackgroundResource(R.drawable.bg_status_off)
+            statusPill.setTextColor(color(R.color.ink3))
+        }
+
+        if (next != null) {
+            heroTime.text = next.beijingDateTime.format(hourMinuteFormatter)
+            heroDate.text = next.beijingDateTime.format(dateFormatter) + " · 北京时间"
+            heroExact.text = "精确触发 ${next.beijingDateTime.format(exactFormatter)}"
+            correctionText.text = buildString {
+                append("目标真太阳时 ${next.targetTrueSolarTime}\n")
+                append("经度修正 ${"%.2f".format(next.longitudeCorrectionMin)} 分")
+                append("    EoT ${"%+.2f".format(next.eotMin)} 分\n")
+                append(
+                    "${next.beijingDateTime.format(exactFormatter)}" +
+                        " ${"%+.3f".format(next.longitudeCorrectionMin)} 分" +
+                        " ${"%+.3f".format(next.eotMin)} 分 = 23:00"
+                )
+            }
+        } else {
+            heroTime.text = "--:--"
+            heroDate.text = if (cfg.enabled) "排程计算失败，请检查坐标设置" else "开启后自动计算下一次时间"
+            heroExact.text = ""
+            correctionText.text = "目标真太阳时 23:00\n经度修正与均时差将在排程时显示"
+        }
+
+        ringSummary.text = buildString {
+            append("音量 ${(cfg.volume * 100).roundToInt()}%")
+            append(" · ")
+            append(if (cfg.vibrate) "震动" else "不震动")
+            append(" · ")
+            append(if (cfg.ringMinutes == 0) "持续响铃" else "${cfg.ringMinutes} 分钟自停")
+        }
+
+        val notificationGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        val exactAllowed = AlarmScheduler.canScheduleExactAlarms(this)
+        val rootGranted = Prefs.isRootGranted(this)
+
+        permissionSummary.text = when {
+            rootGranted && exactAllowed && notificationGranted ->
+                "Root、定位、通知、精确闹钟与 MIUI 后台 Op 已自动配置"
+            else -> buildList {
+                if (!rootGranted) add("Root")
+                if (!exactAllowed) add("精确闹钟")
+                if (!notificationGranted) add("通知")
+            }.joinToString("、", "待处理：", "；可在权限页重新执行 Root 一键配置")
+        }
+    }
+
+    private fun onEnabledChanged(enabled: Boolean) {
+        val previous = Prefs.load(this)
+        val updated = previous.copy(enabled = enabled)
+        Prefs.save(this, updated)
         try {
-            if (config.enabled) {
-                val next = AlarmScheduler.scheduleNext(this, "user_save")
-                Toast.makeText(this, "已保存：${next?.beijingText()}", Toast.LENGTH_LONG).show()
+            if (enabled) {
+                val next = AlarmScheduler.scheduleNext(this, "switch_enable")
+                AlarmLog.log(this, "USER_ENABLED")
+                Toast.makeText(
+                    this,
+                    "已开启：${next?.beijingText() ?: "请检查设置"}",
+                    Toast.LENGTH_LONG
+                ).show()
             } else {
                 AlarmScheduler.cancelDaily(this)
                 AlarmLog.log(this, "USER_DISABLED")
                 Toast.makeText(this, "已关闭每日闹钟", Toast.LENGTH_SHORT).show()
             }
         } catch (t: Throwable) {
-            Toast.makeText(this, "排钟失败：${t.message}", Toast.LENGTH_LONG).show()
+            Prefs.save(this, previous.copy(enabled = false))
             AlarmLog.log(this, "SCHEDULE_FAILED", mapOf("error" to t.message))
+            Toast.makeText(this, "排钟失败：${t.message}", Toast.LENGTH_LONG).show()
         }
         refreshInfo()
     }
 
-    private fun refreshInfo() {
+    private fun openAlarmSettings() {
         val cfg = Prefs.load(this)
-        val next = if (cfg.enabled) {
-            SolarTimeCalculator.nextSchedule(
-                longitude = cfg.longitude,
-                latitude = cfg.latitude
-            )
-        } else null
-
-        tvNext.text = if (next != null) {
-            "下一次：${next.beijingText()}"
-        } else {
-            "每日闹钟已关闭"
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22f), dp(8f), dp(22f), 0)
         }
-        tvCalc.text = if (next != null) {
-            "目标真太阳时 ${next.targetTrueSolarTime}\n" +
-                "经度修正 ${"%.3f".format(next.longitudeCorrectionMin)} 分，" +
-                "EoT ${"%.3f".format(next.eotMin)} 分\n" +
-                "触发时间戳 ${next.triggerAtMillis}"
-        } else ""
 
-        val exact = AlarmScheduler.canScheduleExactAlarms(this)
-        tvPermission.text = buildString {
-            append("精确闹钟权限：")
-            append(if (exact) "已允许" else "未允许，需点击上方按钮或在系统设置中开启")
-            append("\n通知权限：")
-            append(
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-                    checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
-                    android.content.pm.PackageManager.PERMISSION_GRANTED
-                ) "已允许" else "未允许"
-            )
-            append("\nRoot：")
-            append(
-                when {
-                    Prefs.isRootGranted(this@MainActivity) ->
-                        "Magisk 已授权，权限修复脚本已成功执行"
-                    Prefs.wasRootRequested(this@MainActivity) ->
-                        "未确认授权，可点上方按钮重新请求"
-                    else -> "尚未请求，首次启动时会主动弹出说明"
+        val longitudeEdit = field("经度", cfg.longitude.toString())
+        val latitudeEdit = field("纬度", cfg.latitude.toString())
+        val minutesEdit = field("自动停止分钟数，0 为持续响铃", cfg.ringMinutes.toString())
+        minutesEdit.inputType = android.text.InputType.TYPE_CLASS_NUMBER
+
+        val volumeValue = text("${(cfg.volume * 100).roundToInt()}%", 13f, R.color.red_deep, true)
+        val volumeSeek = SeekBar(this).apply {
+            max = 100
+            progress = (cfg.volume * 100).roundToInt()
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    volumeValue.text = "$progress%"
                 }
-            )
-            append("\nMIUI 还需手动允许自启动、后台弹出界面、锁屏显示，并把电池策略设为无限制。")
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            })
         }
-        tvLog.text = AlarmLog.readLast(this)
+
+        val vibrateSwitch = SwitchMaterial(this).apply {
+            text = "响铃时震动"
+            isChecked = cfg.vibrate
+            thumbTintList = switchThumbColors()
+            trackTintList = switchTrackColors()
+        }
+
+        val locationStatus = text(
+            "使用手机 GNSS 卫星定位，不插卡、不联网也能获取经纬度。",
+            11.5f,
+            R.color.ink3
+        ).apply { setLineSpacing(dp(3f).toFloat(), 1.2f) }
+
+        val locateButton = primaryButton("获取当前精确位置").apply {
+            textSize = 15f
+            minHeight = dp(52f)
+        }
+        locateButton.layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(10f) }
+
+        fun buildUpdatedConfig() = cfg.copy(
+            longitude = longitudeEdit.text.toString().toDoubleOrNull() ?: 114.28,
+            latitude = latitudeEdit.text.toString().toDoubleOrNull() ?: 23.17,
+            volume = volumeSeek.progress / 100f,
+            vibrate = vibrateSwitch.isChecked,
+            ringMinutes = minutesEdit.text.toString().toIntOrNull()?.coerceAtLeast(0) ?: 0
+        )
+
+        fun saveAndReschedule(reason: String, showToast: Boolean = true): SolarSchedule? {
+            val updated = buildUpdatedConfig()
+            Prefs.save(this, updated)
+            return try {
+                val next = if (updated.enabled) {
+                    AlarmScheduler.scheduleNext(this, reason)
+                } else null
+                if (showToast) {
+                    Toast.makeText(
+                        this,
+                        if (next != null) "已保存：${next.beijingText()}" else "设置已保存",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+                refreshInfo()
+                next
+            } catch (t: Throwable) {
+                Toast.makeText(this, "排钟失败：${t.message}", Toast.LENGTH_LONG).show()
+                AlarmLog.log(this, "SCHEDULE_FAILED", mapOf("error" to t.message))
+                refreshInfo()
+                null
+            }
+        }
+
+        fun startGpsLocate() {
+            if (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                locationStatus.text = "定位权限尚未由 Root 授予，正在执行授权脚本；若 Magisk 弹窗出现请选择允许。"
+                requestRootPermissions(showResultDialog = false) { granted ->
+                    if (granted) startGpsLocate() else {
+                        locateButton.isEnabled = true
+                        locateButton.text = "获取当前精确位置"
+                        locationStatus.text = "Root 未完成，无法自动授予定位权限。可先在“权限与保活”中执行 Root。"
+                    }
+                }
+                return
+            }
+
+            locateButton.isEnabled = false
+            locateButton.text = "正在搜索卫星…"
+            locationStatus.text = "正在获取 GNSS 位置；室内可能失败，请到窗边或室外等待。"
+            AlarmLog.log(this, "GPS_LOCATE_BEGIN")
+
+            GpsLocator.locate(this) { result ->
+                if (isFinishing || isDestroyed) return@locate
+                locateButton.isEnabled = true
+                locateButton.text = "重新获取当前位置"
+                when (result) {
+                    is GpsLocator.Result.Success -> {
+                        val fix = result.fix
+                        longitudeEdit.setText(String.format(Locale.US, "%.6f", fix.longitude))
+                        latitudeEdit.setText(String.format(Locale.US, "%.6f", fix.latitude))
+                        val accuracy = if (fix.accuracyMeters >= 0f) {
+                            "±${fix.accuracyMeters.roundToInt()}m"
+                        } else "精度未知"
+                        val next = saveAndReschedule("gps_location", showToast = false)
+                        locationStatus.text = buildString {
+                            append("已定位：")
+                            append(String.format(Locale.US, "%.6f", fix.latitude))
+                            append(", ")
+                            append(String.format(Locale.US, "%.6f", fix.longitude))
+                            append("（$accuracy，${fix.provider}）。")
+                            append(if (next != null) "已保存并重算：${next.beijingText()}" else "已保存。")
+                        }
+                        AlarmLog.log(
+                            this,
+                            "GPS_LOCATE_SUCCESS",
+                            mapOf(
+                                "longitude" to fix.longitude,
+                                "latitude" to fix.latitude,
+                                "accuracyM" to fix.accuracyMeters,
+                                "provider" to fix.provider
+                            )
+                        )
+                    }
+                    is GpsLocator.Result.Failure -> {
+                        locationStatus.text = result.message
+                        AlarmLog.log(this, "GPS_LOCATE_FAILED", mapOf("error" to result.message))
+                    }
+                }
+            }
+        }
+
+        locateButton.setOnClickListener { startGpsLocate() }
+
+        container.addView(formLabel("经度"))
+        container.addView(longitudeEdit)
+        container.addView(formLabel("纬度"))
+        container.addView(latitudeEdit)
+        container.addView(locationStatus.apply {
+            setPadding(0, dp(9f), 0, 0)
+        })
+        container.addView(locateButton)
+        container.addView(formLabel("音量"))
+        container.addView(volumeSeek)
+        container.addView(volumeValue)
+        container.addView(vibrateSwitch)
+        container.addView(formLabel("自动停止"))
+        container.addView(minutesEdit)
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("响铃与位置")
+            .setView(container)
+            .setPositiveButton("保存并重算") { _, _ -> saveAndReschedule("settings_save") }
+            .setNegativeButton("取消", null)
+            .create()
+        dialog.show()
+        fillTwoDialogButtons(dialog)
     }
 
-    private fun requestNotificationPermissionIfNeeded(): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
-            android.content.pm.PackageManager.PERMISSION_GRANTED
-        ) {
-            notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-            true
-        } else {
-            false
+    private fun formLabel(value: String): TextView = text(value, 13f, R.color.ink2, true).apply {
+        setPadding(0, dp(15f), 0, dp(8f))
+    }
+
+    private fun field(hint: String, value: String): EditText = EditText(this).apply {
+        this.hint = hint
+        setText(value)
+        textSize = 15f
+        minHeight = dp(54f)
+        setSingleLine(true)
+        setPadding(dp(15f), dp(13f), dp(15f), dp(13f))
+        background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_soft_purple)
+    }
+
+    private fun switchThumbColors(): ColorStateList = ColorStateList(
+        arrayOf(
+            intArrayOf(android.R.attr.state_checked),
+            intArrayOf()
+        ),
+        intArrayOf(color(R.color.red_deep), color(R.color.white))
+    )
+
+    private fun switchTrackColors(): ColorStateList = ColorStateList(
+        arrayOf(
+            intArrayOf(android.R.attr.state_checked),
+            intArrayOf()
+        ),
+        intArrayOf(0x55D2505C, 0x222B2338)
+    )
+
+    private fun openPermissionSheet() {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22f), dp(8f), dp(22f), 0)
         }
+
+        container.addView(text(
+            "Root 脚本会批量配置通知、定位、精确闹钟、后台运行、Doze 白名单，以及可写的 MIUI 锁屏显示/后台弹出 Op。MIUI 自启动由安全中心控制，若重启后仍被拦截，需用下方备用页确认一次。",
+            12f,
+            R.color.ink2
+        ).apply { setLineSpacing(dp(3f).toFloat(), 1.25f) })
+
+        val rootButton = primaryButton(
+            if (Prefs.isRootGranted(this)) "重新执行 Root 一键配置" else "请求 Root 并一键配置"
+        ) {
+            requestRootPermissions()
+        }
+        rootButton.layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(16f) }
+        container.addView(rootButton)
+
+        container.addView(permissionAction("精确闹钟系统页（备用）") { openExactAlarmSettings() })
+        container.addView(permissionAction("电池优化系统页（备用）") { openBatteryOptimization() })
+        container.addView(permissionAction("MIUI 权限页（仅 Root 失败时备用）") { openMiuiAutoStart() })
+        container.addView(permissionAction("应用详情（备用）") { openAppDetails() })
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("权限与保活")
+            .setView(container)
+            .setPositiveButton("完成", null)
+            .create()
+        dialog.show()
+        fillSingleDialogButton(dialog)
+    }
+
+    private fun permissionAction(label: String, onClick: () -> Unit): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(58f)
+            setPadding(dp(4f), dp(14f), dp(4f), dp(14f))
+            isClickable = true
+            setOnClickListener { onClick() }
+            val outValue = android.util.TypedValue()
+            theme.resolveAttribute(android.R.attr.selectableItemBackground, outValue, true)
+            setBackgroundResource(outValue.resourceId)
+        }
+        row.addView(text(label, 15f, R.color.ink).apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        row.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_chevron_right)
+            layoutParams = LinearLayout.LayoutParams(dp(22f), dp(22f))
+        })
+        return row
+    }
+
+    private fun openDiagnosticsSheet() {
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("静默测试与日志")
+            .setMessage("“2 分钟后”会验证 AlarmManager → 接收器 → 前台服务完整链路；“立即自检”只验证服务和通知，不会响铃或震动。")
+            .setPositiveButton("2 分钟后") { _, _ ->
+                AlarmScheduler.scheduleTest(this, 120_000L, silent = true)
+                AlarmLog.log(this, "USER_CLICK_SILENT_TEST_2MIN")
+                Toast.makeText(this, "已安排 2 分钟后的静默测试", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("立即自检") { _, _ ->
+                startForegroundService(
+                    Intent(this, RingingService::class.java)
+                        .putExtra(AlarmScheduler.EXTRA_SILENT, true)
+                )
+                AlarmLog.log(this, "USER_CLICK_SILENT_TEST_NOW")
+            }
+            .setNeutralButton("日志") { _, _ -> showLogDialog() }
+            .create()
+        dialog.show()
+        styleDialogButtons(dialog)
+    }
+
+    private fun showLogDialog() {
+        val logView = TextView(this).apply {
+            text = AlarmLog.readLast(this@MainActivity)
+            textSize = 10.5f
+            typeface = android.graphics.Typeface.MONOSPACE
+            setTextIsSelectable(true)
+            setPadding(dp(18f), dp(10f), dp(18f), 0)
+        }
+        val scroll = ScrollView(this).apply { addView(logView) }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("触发日志")
+            .setView(scroll)
+            .setPositiveButton("关闭", null)
+            .create()
+        dialog.show()
+        fillSingleDialogButton(dialog)
     }
 
     private fun maybeAutoRequestRoot() {
         if (isFinishing || isDestroyed) return
         if (Prefs.wasRootRequested(this) || Prefs.isRootGranted(this)) return
-        Prefs.setRootRequested(this, true)
-
-        AlertDialog.Builder(this)
-            .setTitle("请求 Root 授权")
-            .setMessage(
-                "真太阳闹钟需要用 Root 自动完成通知、精确闹钟、全屏提醒和 Doze 白名单授权。\n\n" +
-                    "点击“立即请求”后，请在 Magisk 弹窗中选择允许；如果有“记住/永久授权”选项，请一并勾选。"
-            )
-            .setPositiveButton("立即请求") { _, _ -> requestRootPermissions() }
-            .setNegativeButton("稍后手动") { _, _ ->
-                AlarmLog.log(this, "ROOT_REQUEST_DEFERRED")
-            }
-            .setCancelable(false)
-            .show()
+        // 不额外弹应用内说明框；唯一需要人工处理的是 Magisk 自身的授权弹窗。
+        // 只有 Root 成功后才标记完成；若 Magisk 拒绝或超时，下次启动继续请求。
+        requestRootPermissions(showResultDialog = false) { granted ->
+            if (granted) Prefs.setRootRequested(this, true)
+        }
     }
 
-    private fun requestRootPermissions() {
+    private fun requestRootPermissions(
+        showResultDialog: Boolean = true,
+        onFinished: ((Boolean) -> Unit)? = null
+    ) {
         if (rootRequesting) return
         rootRequesting = true
-        btnRoot.isEnabled = false
-        btnRoot.text = "正在请求 Root，请在 Magisk 弹窗中允许…"
+        rootProgressDialog?.dismiss()
+        rootProgressDialog = AlertDialog.Builder(this)
+            .setMessage("正在请求 Root，请在 Magisk 弹窗中允许…")
+            .setCancelable(false)
+            .show()
         AlarmLog.log(this, "ROOT_REQUEST_BEGIN")
 
         Thread {
             val result = RootGranter.grantEssentialPermissions(this)
             runOnUiThread {
                 rootRequesting = false
-                btnRoot.isEnabled = true
-                btnRoot.text = "重新执行 Root 授权/权限修复"
+                rootProgressDialog?.dismiss()
+                rootProgressDialog = null
                 Prefs.setRootGranted(this, result.rootGranted)
 
                 val outputTail = result.output.takeLast(3000)
@@ -378,23 +840,22 @@ class MainActivity : AppCompatActivity() {
                 refreshInfo()
 
                 if (result.rootGranted) {
-                    Toast.makeText(
-                        this,
-                        "Root 授权成功，系统权限已尝试自动修复",
-                        Toast.LENGTH_LONG
-                    ).show()
-                } else {
+                    Toast.makeText(this, "Root 权限配置完成", Toast.LENGTH_SHORT).show()
+                } else if (showResultDialog) {
                     val hint = if (!result.suAvailable) {
                         "未检测到 su/Magisk。请确认新机已安装 Magisk，或用电脑端 root-helper 脚本授权。"
                     } else {
-                        "Magisk 未允许本次 Root 请求，或部分授权命令执行失败。可重新点击按钮，并在 Magisk 中选择允许。"
+                        "Magisk 未允许本次 Root 请求，或部分授权命令执行失败。可重新请求并在 Magisk 中选择允许。"
                     }
-                    AlertDialog.Builder(this)
+                    val dialog = AlertDialog.Builder(this)
                         .setTitle("Root 授权未完成")
                         .setMessage("$hint\n\n${result.output.takeLast(1200)}")
                         .setPositiveButton("知道了", null)
-                        .show()
+                        .create()
+                    dialog.show()
+                    fillSingleDialogButton(dialog)
                 }
+                onFinished?.invoke(result.rootGranted)
             }
         }.start()
     }

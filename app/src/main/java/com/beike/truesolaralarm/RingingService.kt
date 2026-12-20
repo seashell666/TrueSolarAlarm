@@ -172,7 +172,14 @@ class RingingService : Service() {
                 PowerManager.PARTIAL_WAKE_LOCK,
                 "TrueSolarAlarm:ringing"
             )
-            wakeLock?.acquire(WAKE_LOCK_TIMEOUT_MS)
+            val autoStopMinutes = Prefs.load(this).ringMinutes
+            if (autoStopMinutes <= 0) {
+                // 用户配置为持续响铃时，不能用 30 分钟超时把 WakeLock 放掉；
+                // 停止按钮、自动停止或服务销毁时会显式 release。
+                wakeLock?.acquire()
+            } else {
+                wakeLock?.acquire(autoStopMinutes * 60_000L + WAKE_LOCK_GRACE_MS)
+            }
         } catch (_: Throwable) {
         }
     }
@@ -237,7 +244,7 @@ class RingingService : Service() {
         private const val NOTIFICATION_ID = 23001
         private const val FULLSCREEN_REQUEST = 23002
         private const val STOP_REQUEST = 23003
-        private const val WAKE_LOCK_TIMEOUT_MS = 30L * 60L * 1000L
+        private const val WAKE_LOCK_GRACE_MS = 60_000L
         private const val SILENT_TEST_AUTO_STOP_MS = 8_000L
     }
 }

@@ -43,7 +43,28 @@ class AlarmReceiver : BroadcastReceiver() {
             // 避免直接广播未带 silent extra 时 Service 按正式闹钟响铃。
             putExtra(AlarmScheduler.EXTRA_SILENT, silent)
         }
-        ContextCompat.startForegroundService(context, serviceIntent)
+        try {
+            ContextCompat.startForegroundService(context, serviceIntent)
+        } catch (t: Throwable) {
+            AlarmLog.log(
+                context,
+                "START_RINGING_SERVICE_FAILED",
+                mapOf("error" to t.message, "silent" to silent)
+            )
+            if (!silent) {
+                runCatching {
+                    val alertIntent = Intent(context, AlarmAlertActivity::class.java).apply {
+                        addFlags(
+                            Intent.FLAG_ACTIVITY_NEW_TASK or
+                                Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        )
+                        putExtras(intent)
+                        putExtra(AlarmScheduler.EXTRA_SILENT, false)
+                    }
+                    context.startActivity(alertIntent)
+                }
+            }
+        }
 
         if (!isTest) {
             // 一次性闹钟触发后立即排下一天；setAlarmClock 不使用重复间隔，避免 EoT 漂移。

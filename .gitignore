@@ -21,4 +21,9 @@ test-*.png
 
 # UI automator dumps
 window*.xml
+/ui-*.xml
+/h.xml
+/d.xml
+/loc.xml
+/tap.xml
 

@@ -1,419 +1,450 @@
-# 博罗真太阳时闹钟
+# TrueSolarAlarm · 真太阳时精准闹钟
 
-包名：`com.beike.truesolaralarm`  
-目标：每天在广东省惠州市博罗县（默认东经 `114.28°`、北纬 `23.17°`）当地**真太阳时 23:00（晚上 11 点）**触发。
+一个以**当地真太阳时**为基准的 Android 精准闹钟应用。
 
-> 注意：不是北京时间 23:00，也不是上午 11:00。中国统一使用 UTC+8，但博罗经度比东八区标准子午线 120°E 偏西，且每天还有均时差修正。
+它不按固定的北京时间响铃，而是根据你所在位置的经度和当天的均时差，动态计算“当地真太阳时 23:00”对应的北京时间，并用 Android 系统级精确闹钟完成调度。
 
-当前版本 **v1.4.1**：桌面隐藏图标，唯一入口是 MIUI 系统时钟“闹钟”页右上角三点菜单里的“真太阳时”（位于“设置”上一行）；定位改为通过 Vector 作用域读取小米指南针最近经纬度，即时回填、不搜星、不弹 Root 弹窗。
+> 软件不绑定任何城市或地区。首次启动内置的坐标只是可修改的初始值，定位后可自动读取当前经纬度并重新计算。
 
----
-
-## 1. 方案对比与最终选择
-
-| 方案 | 优点 | 主要问题 | 结论 |
-|---|---|---|---|
-| **A. 原生 Android App + AlarmManager** | 可精确计算 EoT；可用 `setAlarmClock()`；支持通知、全屏页、铃声、震动、开机重排和日志；可维护 | 需处理 Android 12+ 精确闹钟权限和 MIUI 保活 | **采用** |
-| B. Magisk 模块 + root shell 脚本 | root 权限强，可做授权、Doze 白名单、开机补偿 | shell 不适合持续响铃、全屏闹钟页、音量/震动/通知和动态日历计算；只做调度核心容易被系统限制且难验收 | **仅作为辅助** |
-| C. Vector 自动化 | 若 Vector 是成熟自动化工具，可做触发动作 | 目前不能假设它具备每日 EoT 重算、精确闹钟、持续响铃和重启恢复能力；公开资料更接近 Xposed/模块框架，真机包名和能力仍需确认 | **不作为核心** |
-
-最终架构：
-
-1. Kotlin App 用 NOAA 太阳公式计算每天的北京时间触发点。
-2. 使用 `AlarmManager.setAlarmClock()` 注册下一次一次性闹钟；触发后再计算并注册下一天，避免重复闹钟间隔无法跟随 EoT 漂移。
-3. `AlarmReceiver` 启动前台 `RingingService`，循环播放闹钟铃声并震动，直到用户手动停止。
-4. 开机、应用更新、时间/时区/日期变化、精确闹钟权限恢复后自动重排；MIUI 拦截第三方开机广播时，由 Magisk `service.d` 脚本在开机后显式唤起 `BootReceiver`。
-5. 同一 APK 也是 Vector/Xposed 模块：作用域 `com.android.deskclock` 挂接系统时钟菜单，作用域 `com.miui.compass` 读取指南针最近经纬度并广播给闹钟应用。
-6. Magisk/root 只负责授权、Doze 白名单、开机后补授权与重排，不承担时间计算。
+**当前版本：v1.4.1** · Android 8.0+ · Kotlin · 测试环境：小米 11 / Android 13 / MIUI 14
 
 ---
 
-## 2. 计算口径
+## 目录
 
-定义：
+- [核心特性](#核心特性)
+- [真太阳时是怎么算的](#真太阳时是怎么算的)
+- [安装与启用](#安装与启用)
+- [使用说明](#使用说明)
+- [定位与坐标](#定位与坐标)
+- [权限、Root 与保活](#权限root-与保活)
+- [测试与验收](#测试与验收)
+- [从源码构建](#从源码构建)
+- [项目结构](#项目结构)
+- [常见问题](#常见问题)
+- [更新日志与发布](#更新日志与发布)
 
-- 经度修正：
+---
+
+## 核心特性
+
+- **真太阳时计算**：使用 NOAA 太阳坐标公式计算当日均时差 EoT，再叠加经度修正，精确到毫秒级。
+- **每日动态排程**：每天按当天日期的 EoT 重新计算下一次触发时间，避免固定间隔造成累计偏差。
+- **系统级精准闹钟**：使用 `AlarmManager.setAlarmClock()` 注册 `RTC_WAKEUP` 精确闹钟，并在触发后立即排下一天。
+- **即时读取定位**：通过 Vector 作用域读取小米指南针的最近经纬度并即时回填，不搜索卫星、不等待 GNSS 定位；没有指南针数据时回退系统最近位置。
+- **无桌面图标**：安装后不在桌面显示图标，入口位于 MIUI 系统时钟“闹钟”页右上角三点菜单的“真太阳时”，稳定排在“设置”上一行。
+- **完整闹钟体验**：响铃时循环播放闹钟铃声、震动、显示全屏闹钟提醒，支持音量比例、震动开关和自动停止时长。
+- **静默自检**：内置不发声的调度测试，验证 AlarmManager → 接收器 → 前台服务 → 自动停止的完整链路，适合开发和验收时使用。
+- **重启恢复**：Android 开机、应用更新、时间/时区变化后自动重排；MIUI 拦截第三方开机广播时，由 Magisk `service.d` 脚本显式唤起接收器完成重排。
+- **一次 Root，长期生效**：首次 Magisk 授权后永久记住该应用 UID；应用升级若被系统重置运行时权限，启动时静默补回，不反复弹授权框。
+
+---
+
+## 真太阳时是怎么算的
+
+日常使用的“北京时间”是东八区标准时间，对应 `120°E` 的平太阳时。真太阳时还要叠加两个修正：
+
+1. **经度修正**：经度每偏离 `120°E` 1 度，时间相差 4 分钟；
+2. **均时差 EoT**：地球公转轨道和自转轴倾角导致的真太阳时与平太阳时之差，每天不同。
+
+本项目采用的口径：
 
 \[
-C_{lon}=4\times(114.28-120)=-22.88\text{ 分钟}
+\text{真太阳时} = \text{北京时间} + 4 \times (\lambda - 120^\circ) + EoT
 \]
 
-- 均时差：
+其中 \(\lambda\) 为东经度数，\(EoT\) 以分钟为单位，符号约定为：
 
 \[
-EoT=\text{真太阳时}-\text{平太阳时}
+EoT = \text{真太阳时} - \text{平太阳时}
 \]
 
-代码使用 NOAA 高精度太阳坐标公式计算 EoT，单位为分钟。
-
-关系：
+因此，目标真太阳时 23:00 对应的北京时间触发点为：
 
 \[
-\text{真太阳时}=\text{北京时间}+C_{lon}+EoT
+\text{北京时间} = 23{:}00 - 4 \times (\lambda - 120^\circ) - EoT
 \]
 
-因此目标真太阳时 23:00 对应的北京时间为：
+代码会先按目标时刻计算 EoT，再迭代 4 次收敛，避免 EoT 随时刻变化带来的小误差。
 
-\[
-\text{北京时间}=23:00-C_{lon}-EoT
-\]
+### 当前版本的固定约定
 
-以 **2026-12-20** 为例：
-
-- EoT：约 `+2.349127` 分钟；
-- 经度修正：`-22.880000` 分钟；
-- 总修正：`-20.530873` 分钟；
-- 对应北京时间：`2026-12-20 23:20:31.852 +08:00`；
-- epoch 毫秒：`1797780031852`。
-
-计算固定使用 `Asia/Shanghai`，即使用户把手机系统时区改成其他地区，也不会改变博罗的北京时间排程。
-
----
-
-## 3. 文件树
-
-```text
-TrueSolarAlarm/
-├── settings.gradle
-├── build.gradle
-├── gradle.properties
-├── local.properties
-├── README.md
-├── app/
-│   ├── build.gradle
-│   ├── proguard-rules.pro
-│   ├── libs/xposed-api-stub.jar（compileOnly）
-│   └── src/
-│       ├── main/
-│       │   ├── AndroidManifest.xml
-│       │   ├── assets/xposed_init
-│       │   ├── java/com/beike/truesolaralarm/
-│       │   │   ├── App.kt
-│       │   │   ├── Prefs.kt
-│       │   │   ├── AlarmLog.kt
-│       │   │   ├── SolarTimeCalculator.kt
-│       │   │   ├── AlarmScheduler.kt
-│       │   │   ├── AlarmReceiver.kt
-│       │   │   ├── RingingService.kt
-│       │   │   ├── AlarmAlertActivity.kt
-│       │   │   ├── MainActivity.kt
-│       │   │   ├── GpsLocator.kt
-│       │   │   ├── CompassLocationReceiver.kt
-│       │   │   ├── RootGranter.kt
-│       │   │   ├── BootReceiver.kt
-│       │   │   ├── RescheduleReceiver.kt
-│       │   │   ├── AlarmPermissionReceiver.kt
-│       │   │   └── xposed/
-│       │   │       ├── ClockEntryHook.kt
-│       │   │       └── CompassLocationHook.kt
-│       │   └── res/
-│       │       ├── values/colors.xml
-│       │       ├── values/strings.xml
-│       │       ├── values/themes.xml
-│       │       ├── values/arrays.xml（Vector 双作用域）
-│       │       ├── drawable/*.xml
-│       │       └── mipmap-anydpi-v26/*.xml
-│       └── test/java/com/beike/truesolaralarm/
-│           └── SolarTimeCalculatorTest.kt
-└── root-helper/
-    ├── setup-root.ps1
-    ├── setup-root.sh
-    └── magisk-module/
-        ├── module.prop
-        ├── service.sh
-        └── META-INF/com/google/android/
-            ├── update-binary
-            └── updater-script
-```
-
----
-
-## 4. 编译
-
-本机已验证环境：
-
-- JDK 17：`C:\windows软件编译\jdk17`
-- Android SDK：`C:\windows软件编译\android-sdk`
-- Gradle 8.7
-- `compileSdk 34`、`minSdk 26`、`targetSdk 34`
-
-PowerShell 编译命令：
-
-```powershell
-$root = 'C:\Users\Administrator\Doubao\chats\2026-12-20\new-chat\TrueSolarAlarm'
-$env:JAVA_HOME = 'C:\windows软件编译\jdk17'
-$env:ANDROID_HOME = 'C:\windows软件编译\android-sdk'
-$env:ANDROID_SDK_ROOT = 'C:\windows软件编译\android-sdk'
-$gradle = 'C:\Users\Administrator\.gradle\wrapper\dists\gradle-8.7-bin\bhs2wmbdwecv87pi65oeuq5iu\gradle-8.7\bin\gradle.bat'
-
-Set-Location $root
-& $gradle :app:assembleDebug :app:testDebugUnitTest --no-daemon
-```
-
-产物：
-
-```text
-app\build\outputs\apk\debug\app-debug.apk
-```
-
----
-
-## 5. 安装与 root 授权
-
-ADB 路径：
-
-```powershell
-C:\windows软件编译\android-sdk\platform-tools\adb.exe
-```
-
-安装：
-
-```powershell
-adb install -r "C:\Users\Administrator\Doubao\chats\2026-12-20\new-chat\TrueSolarAlarm\TrueSolarAlarm-v1.4.1-debug.apk"
-```
-
-安装后桌面不会出现应用图标；请在 Vector 中启用模块并设置双作用域（见第 9 节），然后从系统时钟“闹钟”页右上角三点菜单的“真太阳时”进入。
-
-### 首次启动的 Root 授权
-
-v1.4.1 首次启动时，应用会在需要时自动执行 `su` 并显示“正在请求 Root，请在 Magisk 弹窗中允许…”；此时 Magisk 会弹出唯一的超级用户确认框，选择允许即可。之后 Magisk 会永久记住该 UID，再次执行 Root 配置不再弹窗。
-
-授权成功后 App 会自动执行：
-
-- `pm grant ... POST_NOTIFICATIONS`、`ACCESS_FINE_LOCATION`、`ACCESS_COARSE_LOCATION` 等运行时权限
-- `appops ... SCHEDULE_EXACT_ALARM allow`
-- Android 14+ 的 `USE_FULL_SCREEN_INTENT` AppOps
-- 前台服务、后台运行、悬浮窗与可写 MIUI AppOp
-- Doze 白名单
-- 写入 `/data/adb/service.d/true_solar_alarm_boot.sh` 开机重排脚本
-- 启用 Vector 模块并设置 `com.android.deskclock/0 com.miui.compass/0` 作用域
-
-升级安装后如果 MIUI 重置了运行时权限，只要 `root_granted=true` 且版本号变化，应用启动时会在后台静默重跑上述配置，不显示任何对话框；点击“获取当前精确位置”本身不会触发 Root 请求。
-
-如果第一次误点拒绝 Magisk 弹窗，可回到“权限与保活”点击“重新执行 Root 一键配置”再次请求。
-
-> Android 的安全模型不允许普通 App 在没有第一次人工确认的情况下静默给自己授予 Root。若新机未连接电脑，第一次 Magisk 弹窗仍必须在手机上点“允许”。
-
-### 电脑端脚本授权
-
-手机允许 USB 调试后，也可以执行 root 授权脚本：
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\root-helper\setup-root.ps1
-```
-
-脚本会补授运行时权限与 AppOps、加入 Doze 白名单、配置 Vector 双作用域，并写入 `/data/adb/service.d/true_solar_alarm_boot.sh` 开机广播脚本。核心命令包括：
-
-```powershell
-adb shell
-su
-pm grant com.beike.truesolaralarm android.permission.POST_NOTIFICATIONS
-pm grant com.beike.truesolaralarm android.permission.ACCESS_FINE_LOCATION
-appops set com.beike.truesolaralarm SCHEDULE_EXACT_ALARM allow
-appops set com.beike.truesolaralarm USE_FULL_SCREEN_INTENT allow
-cmd deviceidle whitelist +com.beike.truesolaralarm
-/data/adb/lspd/cli modules enable com.beike.truesolaralarm
-/data/adb/lspd/cli scope set com.beike.truesolaralarm com.android.deskclock/0 com.miui.compass/0
-```
-
-验证：
-
-```powershell
-adb shell appops get com.beike.truesolaralarm SCHEDULE_EXACT_ALARM
-adb shell dumpsys deviceidle whitelist | findstr truesolaralarm
-adb shell dumpsys alarm | findstr /i truesolaralarm
-adb shell su -c "ls -l /data/adb/service.d/true_solar_alarm_boot.sh"
-```
-
-### Magisk 开机补授权模块
-
-`TrueSolarAlarm-root-helper-v1.4.1.zip` 由 `root-helper/magisk-module` 按模块根目录打包，在 Magisk 的“模块 → 从本地安装”中选择并重启。模块只做：
-
-- 开机等待系统启动完成；
-- 补通知、定位、震动等权限与精确闹钟 AppOps；
-- Android 14+ 补全屏 Intent AppOps；
-- 允许后台运行、悬浮窗与可写 MIUI AppOp；
-- 加入 Doze 白名单；
-- 启用 Vector 模块并设置时钟、指南针双作用域；
-- 等待开机完成后写入并执行 `BOOT_COMPLETED` 显式广播，重排精确闹钟。
-
-它不计算太阳时，不替代 App 内的 `AlarmManager`，也不会让主 App 自动获得 `su` 权限；主 App 的 Root 授权仍由 Magisk 超级用户策略管理。
-
----
-
-## 6. MIUI/HyperOS 必须人工确认的设置
-
-ADB/root 不能保证所有 MIUI 私有开关都可写，以下需要在手机上确认：
-
-1. **设置 → 应用设置 → 应用管理 → 真太阳闹钟**
-   - 自启动：允许。
-   - 电池省电策略：无限制。
-   - 闹钟和提醒：允许。
-   - 通知：允许，尤其是锁屏通知、横幅、全屏通知/悬浮通知。
-2. **最近任务**
-   - 打开最近任务，长按应用卡片或点菜单，加锁，避免一键清理。
-3. **锁屏显示**
-   - 允许锁屏显示、显示在其他应用上层/后台弹出界面。
-4. **声音与震动**
-   - 系统闹钟音量不能为 0；App 内音量是在闹钟音频流上再乘配置比例。
-   - 如开启勿扰，需允许闹钟类通知/闹钟声音穿透。
-5. **MIUI 神隐/省电/睡眠模式**
-   - 关闭对该应用的深度休眠、睡眠待机优化或自动清理。
-6. 重启后不要立刻一键清理；等待 `BOOT_COMPLETED` 后 App 会自动重排。
-
-“权限与保活”弹窗内保留“MIUI 权限页（仅 Root 失败时备用）”和“应用详情（备用）”入口，MIUI 页面组件名可能随版本变化；跳转失败时手动进入上述路径。
-
----
-
-## 7. 测试与验收
-
-### 7.1 计算单元测试
-
-已包含 `SolarTimeCalculatorTest`，锁定 2026-12-20 的结果：
-
-- 经度修正 `-22.88` 分钟；
-- EoT 约 `+2.349` 分钟；
-- 北京时间 `2026-12-20 23:20:31.852 +08:00`，允许 2 秒测试误差；
-- 当天时间已过时自动排到次日；
-- 固定使用 `Asia/Shanghai`。
-
-测试报告：
-
-```text
-app\build\reports\tests\testDebugUnitTest\index.html
-```
-
-### 7.2 查看 App 内排程
-
-打开 App，检查首页是否显示：
-
-- 下一次北京时间；
-- 日期；
-- 经度修正；
-- EoT；
-- epoch 时间戳；
-- 精确闹钟权限状态；
-- 最近日志。
-
-日志文件：
-
-```text
-/storage/emulated/0/Android/data/com.beike.truesolaralarm/files/true_solar_alarm.log
-```
-
-也可通过 ADB：
-
-```powershell
-adb shell cat /storage/emulated/0/Android/data/com.beike.truesolaralarm/files/true_solar_alarm.log
-adb logcat -s TrueSolarAlarm
-```
-
-### 7.3 静默触发测试
-
-为避免开发验收时突然响铃，App 的测试按钮默认是**静默测试**：只验证 AlarmManager、BroadcastReceiver、前台服务和日志，不播放铃声、不震动、不弹全屏闹钟页，约 8 秒后自动停止。
-
-1. App 内点“2 分钟后静默测试（不响铃）”。
-2. 等待触发，日志应出现：
-   - `SCHEDULE_TEST`，且 `silent=true`；
-   - `TEST_ALARM_FIRED`，且 `silent=true`；
-   - `RINGING_SERVICE_START silent=true autoStopMs=8000`；
-   - `SILENT_TEST_STOPPED`。
-3. 正式每日闹钟触发时仍会正常响铃、震动并显示全屏页；手动响铃验收请在确认环境和音量后另行触发。
-
-也可用 root 直接广播；未显式传 `silent_test` 时，测试 Action 也会默认按静默处理：
-
-```powershell
-adb shell su -c "am broadcast -a com.beike.truesolaralarm.TEST_FIRE -n com.beike.truesolaralarm/.AlarmReceiver"
-```
-
-### 7.4 Doze 测试
-
-安排 2 分钟测试闹钟后执行：
-
-```powershell
-adb shell dumpsys deviceidle force-idle
-```
-
-等待触发。`setAlarmClock()` 属于系统闹钟级调度，应能唤醒；若使用的是无精确权限的降级 `setAndAllowWhileIdle()`，Doze 下可能延迟，不能满足 1 分钟误差，因此必须确认 `SCHEDULE_EXACT_ALARM allow` 或 `USE_EXACT_ALARM` 生效。
-
-v1.4.1 在 `f2cf833f` 上实测：`dumpsys deviceidle` 为 `mForceIdle=true / mState=IDLE` 时，2 分钟静默测试计划 `21:20:43.395`、实际 `21:20:43.420`，偏差 `25ms`，完整记录 `TEST_ALARM_FIRED`、`RINGING_SERVICE_START`、`SILENT_TEST_STOPPED`。
-
-### 7.5 重启测试
-
-```powershell
-adb reboot
-```
-
-重启完成后等待约 30–40 秒，查看日志是否有：
-
-```text
-BOOT_OR_UPDATE action=android.intent.action.BOOT_COMPLETED
-SCHEDULE_NEXT reason=boot:android.intent.action.BOOT_COMPLETED
-```
-
-并检查：
-
-```powershell
-adb shell dumpsys alarm | findstr /i truesolaralarm
-```
-
-MIUI 可能拦截第三方应用的 `BOOT_COMPLETED`。v1.4.1 通过 `/data/adb/service.d/true_solar_alarm_boot.sh` 在 `sys.boot_completed=1` 后等待 8 秒显式广播给 `BootReceiver`；`f2cf833f` 隔离重启后未手动补广播，日志和 `AlarmManager` 均自动恢复。
-
-### 7.6 时间/时区变化测试
-
-修改系统时间或时区后，App 应收到 `TIME_SET` / `TIMEZONE_CHANGED` / `DATE_CHANGED` 并重新计算。注意：本 App 计算固定使用中国标准时间，改时区不会改变理论北京时间触发点，但改系统时钟会影响 AlarmManager 的绝对时间调度，因此收到时间变化广播后必须重排。
-
----
-
-## 8. 常见失败原因与修复
-
-| 现象 | 原因 | 修复 |
+| 项目 | 当前值 | 说明 |
 |---|---|---|
-| 到点没响，日志没有 `ALARM_FIRED` | 精确闹钟权限未给、MIUI 杀后台、Doze 延迟 | 授予 `SCHEDULE_EXACT_ALARM`，电池无限制，允许自启动，加入 Doze 白名单，最近任务加锁 |
-| 触发时间差几十秒以上 | 使用了非精确降级调度，或系统时间不准 | 确认 `setAlarmClock()` 路径；开启自动网络时间；检查日志中的 `exactAlarmAllowed` |
-| 只震动/通知，没有铃声 | 闹钟音量为 0、通知渠道被关、铃声资源异常 | 调大系统闹钟音量，允许通知，查看 `RINGTONE_START_FAILED` |
-| 锁屏不显示全屏页 | MIUI 锁屏显示/后台弹出/全屏通知被禁 | 手动允许锁屏显示、后台弹出界面和全屏通知 |
-| 重启后不恢复 | 自启动被 MIUI 拦截或 Magisk 模块未生效 | 打开自启动；安装 root helper 模块或确认 `/data/adb/service.d/true_solar_alarm_boot.sh` 存在且可执行；查看 `BOOT_OR_UPDATE` 日志 |
-| 时钟三点菜单没有“真太阳时” | Vector 模块未启用、作用域缺失或时钟进程未重启 | 确认作用域为 `com.android.deskclock` 与 `com.miui.compass`；强制停止时钟后重新打开，或重启手机 |
-| 获取位置后显示 `last:network` 而不是 `miui_compass` | 小米指南针尚未在本机刷新过位置 | 打开一次系统指南针等待经纬度出现，再回到“响铃与位置”点击获取；之后会优先使用指南针最近位置 |
-| 安装失败 | 签名不一致或旧包冲突 | `adb uninstall com.beike.truesolaralarm` 后重装（会清除本地配置） |
-| ADB 显示 `unauthorized` | 手机未允许 USB 调试 RSA 授权 | 手机屏幕勾选“一律允许”并确定；必要时撤销 USB 调试授权后重插 |
-| EoT 符号看起来反了 | 混淆“真太阳时-平太阳时”和“平太阳时-真太阳时” | 本项目统一使用 `EoT = 真太阳时 - 平太阳时`，北京时间公式为 `23:00 - 经度修正 - EoT` |
+| 时间基准 | `Asia/Shanghai` / UTC+8 | 以中国标准时间为计算基准 |
+| 目标真太阳时 | 23:00 | 当前版本固定为晚上 11 点 |
+| 默认初始经度 | `114.28°E` | 仅首次启动的初始值，可在应用内修改 |
+| 默认初始纬度 | `23.17°N` | 仅用于位置记录与展示，可修改或重新定位 |
+| 经度修正示例 | `4 × (114.28 - 120) = -22.88` 分钟 | 经度偏西时，真太阳时会晚于北京时间 |
+
+> 说明：纬度不参与 EoT 公式计算；真太阳时的核心修正是经度和日期。应用保存纬度用于定位回填、界面展示和位置记录。
 
 ---
 
-## 9. Vector 模块、系统时钟入口与 Magisk 模块
+## 安装与启用
 
-v1.4.1 起，`com.beike.truesolaralarm` 同时是普通 Android App 和 Vector/Xposed 模块：APK 内含 `assets/xposed_init` 与 `xposedmodule` 元数据，会出现在 Vector 模块列表中。
+### 运行环境
 
-### Vector 配置
+- Android 8.0（API 26）及以上；
+- 小米 / MIUI 环境用于系统时钟菜单入口与指南针定位；
+- 需要安装 Vector（Xposed/LSPosed 兼容框架）以启用时钟菜单和指南针模块；
+- 推荐 Magisk Root，用于一次性自动配置通知、定位、精确闹钟、后台运行、Doze 白名单和开机重排。
 
-1. 在 Vector 中启用 `com.beike.truesolaralarm`。
-2. 作用域同时勾选：
-   - `com.android.deskclock`：在系统时钟“闹钟”页右上角三点菜单加入“真太阳时”入口；
-   - `com.miui.compass`：读取小米指南针最近一次经纬度并广播给闹钟应用。
-3. 作用域修改后强制停止系统时钟与指南针，或重启手机生效。
-4. 命令行可验证：
+### 安装 APK
+
+从 [Releases](../../releases) 下载最新版 APK，例如：
+
+```text
+TrueSolarAlarm-v1.4.1-debug.apk
+```
+
+使用 ADB 安装：
+
+```powershell
+adb install -r TrueSolarAlarm-v1.4.1-debug.apk
+```
+
+### 配置 Vector
+
+同一 APK 同时是 Android 应用和 Vector/Xposed 模块，模块包名为：
+
+```text
+com.beike.truesolaralarm
+```
+
+在 Vector 中启用该模块，并同时勾选两个作用域：
+
+| 作用域 | 用途 |
+|---|---|
+| `com.android.deskclock` | 在系统时钟“闹钟”页三点菜单加入“真太阳时”入口 |
+| `com.miui.compass` | 读取小米指南针最近一次经纬度并广播给闹钟应用 |
+
+修改作用域后，强制停止系统时钟和小米指南针，或重启手机使其生效。
+
+命令行验证：
 
 ```powershell
 adb shell su -c "/data/adb/lspd/cli modules ls"
 adb shell su -c "/data/adb/lspd/cli scope get com.beike.truesolaralarm"
 ```
 
-### 系统时钟菜单入口
+### 刷入可选 root-helper 模块
 
-- 桌面图标已移除，APK 不再声明 `MAIN/LAUNCHER`；`cmd package resolve-activity --brief -c android.intent.category.LAUNCHER com.beike.truesolaralarm` 应返回 `No activity found`。
-- 打开系统时钟 → “闹钟”页 → 右上角三点菜单，可见顺序为“作息管理 → 生活早报（若系统显示）→ 真太阳时 → 设置”；点击“真太阳时”直接打开 `MainActivity`。
-- 已适配两种 MIUI 时钟菜单：时钟 15.37.0 的 `TabNavigatorContentFragment` 与时钟 13.63.0 的 `DeskClockTabActivity`。旧版时钟可能自行隐藏“生活早报”，此时可见顺序为“作息管理 → 真太阳时 → 设置”。
-- 菜单排序通过“记录设置项属性 → 移除设置项 → 加入真太阳时 → 以原 ID/属性加回设置”实现，因为 MIUIX `MenuItemImpl.mOrdering` 为 final 且相同 order 会追加到末尾。
+如果需要在开机后自动补授权限、配置 Vector 作用域和重排闹钟，可在 Magisk 中刷入：
 
-### 指南针经纬度
+```text
+TrueSolarAlarm-root-helper-v1.4.1.zip
+```
 
-- `CompassLocationHook` 挂接小米指南针 `13.2.4.1` 的 `CompassDataManager.updateLocation(Location)`；每次指南针更新位置时广播 `com.beike.truesolaralarm.LOCATION_FROM_COMPASS`。
-- `CompassLocationReceiver` 将经纬度、精度、时间保存到应用私有偏好；若“响铃与位置”弹窗正打开，会即时回填、保存并重排。
-- `GpsLocator` 不再调用 `requestSingleUpdate` 搜星：优先读取 `miui_compass` 最近定位，没有时遍历系统 `gps/network/fused/passive` 的 `getLastKnownLocation`；两者都为空时才打开系统指南针并提示返回自动填入。
-- 指南针 hook 仅在两台小米 11 的 `13.2.4.1` 上验证；未来系统指南针若修改该入口，需要重新对照适配。
+也可以在电脑上运行：
 
-### Magisk 模块
+```powershell
+powershell -ExecutionPolicy Bypass -File .\root-helper\setup-root.ps1
+```
 
-Magisk 底部“模块”页只显示通过 zip 刷入的 Magisk 模块；开机补授权与重排可刷入 `TrueSolarAlarm-root-helper-v1.4.1.zip`。主 App 的 Root 授权由 Magisk 超级用户策略管理，首次仍需人工允许一次。
+或使用 `root-helper/setup-root.sh`。
+
+---
+
+## 使用说明
+
+### 进入应用
+
+1. 打开 MIUI 系统时钟；
+2. 进入“闹钟”页；
+3. 点击右上角三点菜单；
+4. 选择“真太阳时”。
+
+菜单顺序为：
+
+```text
+作息管理 → 生活早报（若系统显示）→ 真太阳时 → 设置
+```
+
+部分旧版时钟会自行隐藏“生活早报”，此时可见顺序为“作息管理 → 真太阳时 → 设置”。
+
+点击“真太阳时”会直接打开 `MainActivity`。应用没有 `MAIN/LAUNCHER` 桌面入口，桌面不会出现图标。
+
+### 主界面
+
+主界面展示：
+
+- 当前设定的经度；
+- 今天真太阳时 23:00 对应的北京时间；
+- 经度修正、EoT 和完整的时间推导；
+- 每日闹钟开关与当前状态；
+- “响铃与位置”“权限与保活”“静默测试与日志”三个入口；
+- 当前坐标与计算说明。
+
+### 响铃与位置
+
+点击“响铃与位置”可以修改：
+
+- 经度、纬度；
+- 闹钟音量比例；
+- 响铃时是否震动；
+- 自动停止时长（0 表示持续响铃，直到手动停止）。
+
+点击“获取当前精确位置”会即时读取小米指南针最近保存的经纬度；如果没有指南针数据，则读取系统最近一次 `gps/network/fused/passive` 位置。读取成功后自动保存并重新计算当天闹钟。
+
+若两者都没有数据，应用会打开系统小米指南针，停留获取位置后返回应用即可自动填入。
+
+### 静默测试与日志
+
+点击“静默测试与日志”可以选择：
+
+- **2 分钟后**：安排一次 2 分钟后的静默测试，验证完整的 AlarmManager → Receiver → 前台服务链路；
+- **立即自检**：立即启动前台服务并验证通知，不经过闹钟调度；
+- **日志**：查看应用内最近触发记录。
+
+静默测试不会播放铃声、不会震动、不会弹全屏页，服务约 8 秒后自动停止。日志文件位置：
+
+```text
+/storage/emulated/0/Android/data/com.beike.truesolaralarm/files/true_solar_alarm.log
+```
+
+也可以实时查看 logcat：
+
+```powershell
+adb logcat -s TrueSolarAlarm
+```
+
+---
+
+## 定位与坐标
+
+v1.4.1 起，应用不再执行 GNSS 搜星流程，也不会在点击定位时请求 Root：
+
+1. 优先读取应用保存的 `miui_compass` 最近定位；
+2. 没有时读取系统最近位置（`gps` / `network` / `fused` / `passive`）；
+3. 两者都没有时打开系统指南针，等待其刷新位置后返回应用自动填入。
+
+### 指南针 hook 原理
+
+- 指南针模块挂接小米指南针 `13.2.4.1` 的 `CompassDataManager.updateLocation(Location)`；
+- 每次指南针更新位置时，通过显式广播发送给 `com.beike.truesolaralarm`；
+- 应用内的 `CompassLocationReceiver` 将经纬度、精度、时间保存到私有偏好；
+- 若“响铃与位置”弹窗当前打开，会即时回填并重算闹钟。
+
+如果未来系统指南针大版本修改了 `updateLocation(Location)` 入口，需要重新对照适配。
+
+---
+
+## 权限、Root 与保活
+
+### 首次授权
+
+首次启动时，应用会在需要时执行 `su` 并显示“正在请求 Root，请在 Magisk 弹窗中允许…”。这是整个流程中唯一需要人工确认的 Magisk 授权框。选择允许后，Magisk 会永久记住该 UID。
+
+授权成功后，应用会自动配置：
+
+- `POST_NOTIFICATIONS`、`ACCESS_FINE_LOCATION`、`ACCESS_COARSE_LOCATION` 等运行时权限；
+- `SCHEDULE_EXACT_ALARM`、`USE_FULL_SCREEN_INTENT` AppOp；
+- 前台服务、后台运行、悬浮窗及可写的 MIUI AppOp；
+- Doze 白名单；
+- `/data/adb/service.d/true_solar_alarm_boot.sh` 开机重排脚本；
+- Vector 模块启用与 `com.android.deskclock`、`com.miui.compass` 双作用域。
+
+应用升级安装后，如果 MIUI 重置了运行时权限，只要 `root_granted=true` 且版本号变化，启动时会在后台静默重跑 Root 配置，不弹对话框。
+
+### 开机重排
+
+MIUI 可能拦截第三方应用的 `BOOT_COMPLETED`。`/data/adb/service.d/true_solar_alarm_boot.sh` 会在 `sys.boot_completed=1` 后等待 8 秒，然后执行：
+
+```sh
+/system/bin/am broadcast --include-stopped-packages \
+  -n com.beike.truesolaralarm/.BootReceiver \
+  -a android.intent.action.BOOT_COMPLETED --user 0
+```
+
+`BootReceiver` 收到广播后立即重排下一次精确闹钟。
+
+### 日志事件
+
+常见日志事件：
+
+| 事件 | 含义 |
+|---|---|
+| `SCHEDULE_NEXT` | 计算并注册下一次闹钟 |
+| `LOCATION_READ_BEGIN` / `LOCATION_READ_SUCCESS` | 开始/完成读取最近位置 |
+| `COMPASS_LOCATION_RECEIVED` / `COMPASS_LOCATION_APPLIED` | 收到并应用指南针定位 |
+| `ROOT_REQUEST_BEGIN` / `ROOT_GRANT_SUCCESS` | Root 配置开始/成功 |
+| `BOOT_OR_UPDATE` | 收到开机或应用更新广播 |
+| `TEST_ALARM_FIRED` | 静默测试触发 |
+| `RINGING_SERVICE_START` / `SILENT_TEST_STOPPED` | 响铃服务启动/静默测试停止 |
+| `ALARM_FIRED` | 正式闹钟触发 |
+
+---
+
+## 测试与验收
+
+### 单元测试
+
+```powershell
+.\gradlew.bat testDebugUnitTest --no-daemon
+```
+
+测试覆盖 2026-12-20 的默认坐标计算结果、跨日排程和固定 `Asia/Shanghai` 时区逻辑。
+
+### 静默调度测试
+
+在应用内打开“静默测试与日志 → 2 分钟后”，等待触发，日志应依次出现：
+
+```text
+SCHEDULE_TEST ... silent=true
+TEST_ALARM_FIRED ... silent=true
+RINGING_SERVICE_START silent=true autoStopMs=8000
+SILENT_TEST_STOPPED
+```
+
+也可以用 ADB 直接触发静默测试广播：
+
+```powershell
+adb shell su -c "am broadcast -a com.beike.truesolaralarm.TEST_FIRE -n com.beike.truesolaralarm/.AlarmReceiver"
+```
+
+测试 Action 默认按静默处理，不会外放响铃或震动。
+
+### Doze 验收
+
+先安排 2 分钟后的静默测试，然后执行：
+
+```powershell
+adb shell su -c "dumpsys deviceidle force-idle"
+```
+
+等待触发后确认日志中出现 `TEST_ALARM_FIRED`，并检查状态：
+
+```powershell
+adb shell dumpsys deviceidle | grep -E "mState=|mForceIdle"
+adb shell dumpsys alarm | grep -A3 "com.beike.truesolaralarm.FIRE"
+```
+
+验收完成后解除强制休眠：
+
+```powershell
+adb shell su -c "dumpsys deviceidle unforce"
+```
+
+### 重启验收
+
+```powershell
+adb reboot
+```
+
+等待系统启动完成约 30–40 秒，确认日志出现：
+
+```text
+BOOT_OR_UPDATE action=android.intent.action.BOOT_COMPLETED
+SCHEDULE_NEXT reason=boot:android.intent.action.BOOT_COMPLETED
+```
+
+并确认 `AlarmManager` 中存在：
+
+```text
+tag=*walarm*:com.beike.truesolaralarm.FIRE
+type=RTC_WAKEUP ... exactAllowReason=policy_permission
+```
+
+---
+
+## 从源码构建
+
+### 环境要求
+
+- JDK 17；
+- Android SDK（`compileSdk 34`）；
+- Gradle Wrapper（仓库自带，Gradle 8.7）；
+- Windows / macOS / Linux 均可构建。
+
+### Windows PowerShell 示例
+
+```powershell
+$env:JAVA_HOME = 'C:\windows软件编译\jdk17'
+.\gradlew.bat testDebugUnitTest assembleDebug --no-daemon
+```
+
+### macOS / Linux 示例
+
+```bash
+export JAVA_HOME=/path/to/jdk17
+./gradlew testDebugUnitTest assembleDebug --no-daemon
+```
+
+构建产物：
+
+```text
+app/build/outputs/apk/debug/app-debug.apk
+```
+
+`app/libs/xposed-api-stub.jar` 是仅供编译期使用的 Xposed API 存根，不会被打包进最终 APK。
+
+---
+
+## 项目结构
+
+```text
+TrueSolarAlarm/
+├── app/
+│   ├── build.gradle
+│   ├── libs/xposed-api-stub.jar          # compileOnly 编译存根
+│   └── src/main/
+│       ├── AndroidManifest.xml
+│       ├── assets/xposed_init             # Vector 入口声明
+│       ├── java/com/beike/truesolaralarm/
+│       │   ├── MainActivity.kt            # 主界面、设置弹窗、测试入口
+│       │   ├── SolarTimeCalculator.kt     # 真太阳时与 EoT 计算
+│       │   ├── AlarmScheduler.kt          # AlarmManager 排程
+│       │   ├── AlarmReceiver.kt           # 闹钟广播接收
+│       │   ├── RingingService.kt          # 响铃前台服务与通知
+│       │   ├── AlarmAlertActivity.kt      # 全屏闹钟页
+│       │   ├── BootReceiver.kt            # 开机/更新自动重排
+│       │   ├── GpsLocator.kt              # 指南针/最近位置读取
+│       │   ├── CompassLocationReceiver.kt # 接收指南针广播
+│       │   ├── RootGranter.kt             # Root 权限与保活配置
+│       │   ├── Prefs.kt                   # 偏好设置
+│       │   └── xposed/
+│       │       ├── ClockEntryHook.kt      # 系统时钟三点菜单入口
+│       │       └── CompassLocationHook.kt # 小米指南针位置 hook
+│       └── res/values/arrays.xml          # Vector 双作用域
+├── root-helper/
+│   ├── setup-root.ps1
+│   ├── setup-root.sh
+│   └── magisk-module/                     # 开机补授权/重排 Magisk 模块
+├── docs/                                  # 各版本发布说明
+├── CHANGELOG.md
+└── README.md
+```
+
+---
+
+## 常见问题
+
+| 现象 | 可能原因 | 处理方式 |
+|---|---|---|
+| 桌面找不到应用图标 | v1.4.1 已移除桌面 `MAIN/LAUNCHER` 入口 | 从系统时钟“闹钟”页三点菜单进入“真太阳时” |
+| 时钟三点菜单没有“真太阳时” | Vector 模块未启用、作用域缺失或时钟进程未重启 | 确认作用域包含 `com.android.deskclock`、`com.miui.compass`，强制停止时钟或重启手机 |
+| 获取位置后显示 `last:network` 而非 `miui_compass` | 小米指南针尚未刷新过位置 | 打开系统指南针等待经纬度出现，返回应用再点击获取 |
+| 点击定位时仍担心弹 Root 框 | 该路径已移除 Root 请求 | v1.4.1 定位只读指南针/系统最近位置，不再触发 `su` |
+| 升级安装后权限消失 | MIUI 在 `adb install -r` 后重置运行时权限 | 应用启动时会自动静默重跑 Root 配置；也可执行 `root-helper/setup-root.ps1` |
+| 重启后没有自动重排 | `service.d` 脚本未写入或未生效 | 检查 `/data/adb/service.d/true_solar_alarm_boot.sh` 是否存在且为 755，查看日志 `BOOT_OR_UPDATE` |
+| 到点没有响铃 | 精确闹钟权限、后台限制、Doze 或 MIUI 自启动被限制 | 确认 `SCHEDULE_EXACT_ALARM allow`、Doze 白名单、电池无限制，并查看日志 `ALARM_FIRED` |
+| 触发时间与预期不同 | 坐标错误、系统日期/时间错误或误改了时区 | 在“响铃与位置”确认经纬度，检查主页时间推导，确认系统日期时间正确 |
+| 指南针 hook 无日志 | 小米指南针版本更新导致方法变化 | 用 `adb logcat | grep TrueSolarCompass` 排查，必要时对照新版本的 `CompassDataManager.updateLocation(Location)` 适配 |
+
+---
+
+## 更新日志与发布
+
+- [CHANGELOG.md](CHANGELOG.md)
+- [v1.4.1 发布说明](docs/RELEASE-v1.4.1.md)
+- [Releases](../../releases)
+
+当前版本的关键变化：
+
+- 隐藏桌面图标，入口移至系统时钟三点菜单；
+- Vector 双作用域：时钟菜单 + 指南针经纬度；
+- 即时读取指南针最近位置，取消 GNSS 搜星等待；
+- 定位不再触发 Root 弹窗；
+- Root 权限永久保留，升级后静默补授；
+- `service.d` 开机自动重排，适配 MIUI 拦截开机广播的场景。

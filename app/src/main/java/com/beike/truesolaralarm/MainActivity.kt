@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.ColorStateList
 import android.media.AudioAttributes
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
@@ -82,6 +83,13 @@ class MainActivity : AppCompatActivity() {
         (value * resources.displayMetrics.density).roundToInt()
 
     private fun color(res: Int): Int = ContextCompat.getColor(this, res)
+
+    private fun systemAlarmVolumePercent(): Int {
+        val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return 0
+        val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_ALARM)
+        if (max <= 0) return 0
+        return (audioManager.getStreamVolume(AudioManager.STREAM_ALARM) * 100f / max).roundToInt()
+    }
 
     private fun text(
         value: String = "",
@@ -463,7 +471,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         ringSummary.text = buildString {
-            append("音量 ${(cfg.volume * 100).roundToInt()}%")
+            append("音量 ${systemAlarmVolumePercent()}%")
             append(" · ")
             append(if (cfg.vibrate) "震动" else "不震动")
             append(" · ")
@@ -511,16 +519,54 @@ class MainActivity : AppCompatActivity() {
         val minutesEdit = field("自动停止分钟数，0 为持续响铃", cfg.ringMinutes.toString())
         minutesEdit.inputType = android.text.InputType.TYPE_CLASS_NUMBER
 
-        val volumeValue = text("${(cfg.volume * 100).roundToInt()}%", 13f, R.color.red_deep, true)
+        val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val maxAlarmVolume = audioManager?.getStreamMaxVolume(AudioManager.STREAM_ALARM) ?: 0
+        val currentAlarmVolume = if (maxAlarmVolume > 0) {
+            audioManager?.getStreamVolume(AudioManager.STREAM_ALARM) ?: 0
+        } else 0
+        val initialVolumePercent = if (maxAlarmVolume > 0) {
+            (currentAlarmVolume * 100f / maxAlarmVolume).roundToInt()
+        } else {
+            (cfg.volume * 100).roundToInt()
+        }
+        val volumeValue = text("${initialVolumePercent}%", 13f, R.color.red_deep, true)
         val volumeSeek = SeekBar(this).apply {
-            max = 100
-            progress = (cfg.volume * 100).roundToInt()
+            max = if (maxAlarmVolume > 0) maxAlarmVolume else 100
+            progress = if (maxAlarmVolume > 0) currentAlarmVolume else initialVolumePercent
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                    volumeValue.text = "$progress%"
+                    val percent = if (maxAlarmVolume > 0) {
+                        (progress * 100f / maxAlarmVolume).roundToInt()
+                    } else progress
+                    volumeValue.text = "$percent%"
+                    if (fromUser && maxAlarmVolume > 0) {
+                        runCatching {
+                            audioManager?.setStreamVolume(AudioManager.STREAM_ALARM, progress, 0)
+                        }.onFailure { error ->
+                            AlarmLog.log(
+                                this@MainActivity,
+                                "SYSTEM_ALARM_VOLUME_SET_FAILED",
+                                mapOf("error" to (error.message ?: error.javaClass.simpleName))
+                            )
+                        }
+                    }
                 }
                 override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                    val progress = seekBar?.progress ?: return
+                    val percent = if (maxAlarmVolume > 0) {
+                        (progress * 100f / maxAlarmVolume).roundToInt()
+                    } else progress
+                    AlarmLog.log(
+                        this@MainActivity,
+                        "SYSTEM_ALARM_VOLUME_SET",
+                        mapOf(
+                            "index" to progress,
+                            "max" to maxAlarmVolume,
+                            "percent" to percent
+                        )
+                    )
+                }
             })
         }
 
@@ -562,7 +608,11 @@ class MainActivity : AppCompatActivity() {
         fun buildUpdatedConfig() = cfg.copy(
             longitude = longitudeEdit.text.toString().toDoubleOrNull() ?: 114.28,
             latitude = latitudeEdit.text.toString().toDoubleOrNull() ?: 23.17,
-            volume = volumeSeek.progress / 100f,
+            volume = if (maxAlarmVolume > 0) {
+                volumeSeek.progress.toFloat() / maxAlarmVolume
+            } else {
+                volumeSeek.progress / 100f
+            },
             vibrate = vibrateSwitch.isChecked,
             ringMinutes = minutesEdit.text.toString().toIntOrNull()?.coerceAtLeast(0) ?: 0
         )
@@ -703,9 +753,12 @@ class MainActivity : AppCompatActivity() {
         container.addView(formLabel("闹钟铃声"))
         container.addView(ringtonePickerRow(ringtoneValue) { pickRingtone(ringtoneValue) })
 
-        container.addView(formLabel("音量"))
+        container.addView(formLabel("音量（系统闹钟）"))
         container.addView(volumeSeek)
         container.addView(volumeValue)
+        container.addView(text("拖动会直接调整手机音量面板中的闹钟音量。", 11.5f, R.color.ink3).apply {
+            setPadding(0, dp(2f), 0, 0)
+        })
         container.addView(vibrateSwitch)
         container.addView(formLabel("自动停止"))
         container.addView(minutesEdit)
@@ -722,6 +775,7 @@ class MainActivity : AppCompatActivity() {
                 runCatching { unregisterReceiver(compassReceiver) }
                 compassReceiverRegistered = false
             }
+            refreshInfo()
         }
         dialog.show()
         fillTwoDialogButtons(dialog)
@@ -920,25 +974,99 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openDiagnosticsSheet() {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22f), dp(8f), dp(22f), dp(4f))
+        }
+        container.addView(text(
+            "“立即响铃”会按当前铃声、系统闹钟音量、震动和自动停止配置，立刻打开 MIUI 系统时钟原生响铃页，可上滑关闭；“立即自检”全程静音，只验证服务、通知和铃声可解码；“2 分钟后”安排静默测试。",
+            13f,
+            R.color.ink2
+        ).apply {
+            setLineSpacing(dp(3f).toFloat(), 1.15f)
+        })
+
+        var dialogRef: AlertDialog? = null
+        val ringNowButton = primaryButton("立即响铃（人工验收）") {
+            dialogRef?.dismiss()
+            triggerImmediateRingNow()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(16f) }
+        }
+        container.addView(ringNowButton)
+
+        fun secondaryButton(label: String, onClick: () -> Unit): Button = Button(this).apply {
+            text = label
+            textSize = 13f
+            isAllCaps = false
+            setTextColor(color(R.color.ink2))
+            background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_soft_purple)
+            stateListAnimator = null
+            minHeight = dp(46f)
+            setPadding(dp(6f), dp(8f), dp(6f), dp(8f))
+            setOnClickListener { onClick() }
+        }
+
+        val actionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(9f) }
+        }
+        val silentButton = secondaryButton("立即自检") {
+            dialogRef?.dismiss()
+            startForegroundService(
+                Intent(this, RingingService::class.java)
+                    .putExtra(AlarmScheduler.EXTRA_SILENT, true)
+            )
+            AlarmLog.log(this, "USER_CLICK_SILENT_TEST_NOW")
+        }
+        val twoMinButton = secondaryButton("2 分钟后") {
+            dialogRef?.dismiss()
+            AlarmScheduler.scheduleTest(this, 120_000L, silent = true)
+            AlarmLog.log(this, "USER_CLICK_SILENT_TEST_2MIN")
+            Toast.makeText(this, "已安排 2 分钟后的静默测试", Toast.LENGTH_SHORT).show()
+        }
+        val logButton = secondaryButton("日志") {
+            dialogRef?.dismiss()
+            showLogDialog()
+        }
+        listOf(silentButton, twoMinButton, logButton).forEachIndexed { index, button ->
+            actionRow.addView(button, LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                1f
+            ).apply {
+                if (index > 0) marginStart = dp(5f)
+                if (index < 2) marginEnd = dp(5f)
+            })
+        }
+        container.addView(actionRow)
+
         val dialog = AlertDialog.Builder(this)
             .setTitle("静默测试与日志")
-            .setMessage("“2 分钟后”会验证 AlarmManager → 接收器 → 前台服务完整链路；“立即自检”只验证服务、通知和所选铃声的可解码性（全程静音，不会响铃或震动）。")
-            .setPositiveButton("2 分钟后") { _, _ ->
-                AlarmScheduler.scheduleTest(this, 120_000L, silent = true)
-                AlarmLog.log(this, "USER_CLICK_SILENT_TEST_2MIN")
-                Toast.makeText(this, "已安排 2 分钟后的静默测试", Toast.LENGTH_SHORT).show()
-            }
-            .setNegativeButton("立即自检") { _, _ ->
-                startForegroundService(
-                    Intent(this, RingingService::class.java)
-                        .putExtra(AlarmScheduler.EXTRA_SILENT, true)
-                )
-                AlarmLog.log(this, "USER_CLICK_SILENT_TEST_NOW")
-            }
-            .setNeutralButton("日志") { _, _ -> showLogDialog() }
+            .setView(container)
             .create()
+        dialogRef = dialog
         dialog.show()
-        styleDialogButtons(dialog)
+    }
+
+    private fun triggerImmediateRingNow() {
+        stopRingtonePreview("immediate_ring")
+        val intent = Intent(this, AlarmReceiver::class.java).apply {
+            action = AlarmScheduler.ACTION_TEST_FIRE
+            putExtra(AlarmScheduler.EXTRA_TRIGGER_AT, System.currentTimeMillis())
+            putExtra(AlarmScheduler.EXTRA_TEST, true)
+            putExtra(AlarmScheduler.EXTRA_SILENT, false)
+        }
+        sendBroadcast(intent)
+        AlarmLog.log(this, "USER_CLICK_RING_NOW")
+        Toast.makeText(this, "正在启动系统闹钟响铃…", Toast.LENGTH_SHORT).show()
     }
 
     private fun showLogDialog() {

@@ -123,7 +123,6 @@ class RingingService : Service() {
 
     private fun startSound(muted: Boolean = false) {
         releasePlayer()
-        val config = Prefs.load(this)
         val selected = AlarmRingtone.selectedUri(this)
         val defaultUri = AlarmRingtone.defaultUri()
         val candidates = buildList {
@@ -146,8 +145,8 @@ class RingingService : Service() {
                     )
                     setDataSource(this@RingingService, uri)
                     isLooping = true
-                    val volume = if (muted) 0f else config.volume.coerceIn(0.05f, 1f)
-                    setVolume(volume, volume)
+                    // 非静默回退也交给系统 STREAM_ALARM 决定音量；只有静默自检额外压到 0。
+                    if (muted) setVolume(0f, 0f)
                     setOnErrorListener { _, what, extra ->
                         AlarmLog.log(
                             this@RingingService,

@@ -82,9 +82,8 @@ object NativeSystemAlarm {
                 return false
             }
 
-            // 沿用应用里的音量设置；系统闹钟服务播放时会读取系统 Alarm 音量通道。
-            applyAlarmVolume(context, config.volume)
-
+            // 响铃音量直接使用系统 STREAM_ALARM（手机音量面板最后一条“闹钟音量”），
+            // 应用内的滑块已直接同步这一条系统音量，触发时不再覆盖系统当前设置。
             val raw = buildAlarmRaw(context, config)
             val triggerIntent = Intent(ACTION_TRIGGER_NATIVE_ALARM).apply {
                 this.component = component
@@ -99,7 +98,7 @@ object NativeSystemAlarm {
                     "component" to component.flattenToShortString(),
                     "ringtoneUri" to (AlarmRingtone.selectedUri(context)?.toString() ?: "default"),
                     "vibrate" to config.vibrate,
-                    "volumePercent" to (config.volume.coerceIn(0f, 1f) * 100f).roundToInt()
+                    "systemAlarmVolumePercent" to currentAlarmVolumePercent(context)
                 )
             )
             true
@@ -113,24 +112,14 @@ object NativeSystemAlarm {
         }
     }
 
-    private fun applyAlarmVolume(context: Context, volume: Float) {
-        try {
-            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+    private fun currentAlarmVolumePercent(context: Context): Int {
+        return try {
+            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return -1
             val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_ALARM)
-            if (max <= 0) return
-            val target = (volume.coerceIn(0f, 1f) * max).roundToInt().coerceIn(0, max)
-            audioManager.setStreamVolume(AudioManager.STREAM_ALARM, target, 0)
-            AlarmLog.log(
-                context,
-                "NATIVE_ALARM_VOLUME_SET",
-                mapOf("requestedPercent" to (volume * 100f).roundToInt(), "index" to target, "max" to max)
-            )
-        } catch (t: Throwable) {
-            AlarmLog.log(
-                context,
-                "NATIVE_ALARM_VOLUME_FAILED",
-                mapOf("error" to (t.message ?: t.javaClass.simpleName))
-            )
+            if (max <= 0) return -1
+            (audioManager.getStreamVolume(AudioManager.STREAM_ALARM) * 100f / max).roundToInt()
+        } catch (_: Throwable) {
+            -1
         }
     }
 }

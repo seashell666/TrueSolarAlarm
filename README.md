@@ -6,7 +6,7 @@
 
 > 软件不绑定任何城市或地区。首次启动内置的坐标只是可修改的初始值，定位后可自动读取当前经纬度并重新计算。
 
-**当前版本：v1.6.0** · Android 8.0+ · Kotlin · 测试环境：小米 11 / Android 13 / MIUI 14
+**当前版本：v1.6.1** · Android 8.0+ · Kotlin · 测试环境：小米 11 / Android 13 / MIUI 14
 
 ---
 
@@ -33,7 +33,7 @@
 - **系统级精准闹钟**：使用 `AlarmManager.setAlarmClock()` 注册 `RTC_WAKEUP` 精确闹钟，并在触发后立即排下一天。
 - **即时读取定位**：通过 Vector 作用域读取小米指南针的最近经纬度并即时回填，不搜索卫星、不等待 GNSS 定位；没有指南针数据时回退系统最近位置。
 - **无桌面图标**：安装后不在桌面显示图标，入口位于 MIUI 系统时钟“闹钟”页右上角三点菜单的“真太阳时”，稳定排在“设置”上一行。
-- **完整闹钟体验**：响铃时直接复用 MIUI 系统时钟原生 `AlarmService` 与全屏 `AlarmAlertFullScreenActivity`，占满屏幕并可上滑关闭；不再自建响铃页。支持 MIUI 中文闹钟铃声选择与试听、音量比例、震动开关和自动停止时长。
+- **完整闹钟体验**：响铃时直接复用 MIUI 系统时钟原生 `AlarmService` 与全屏 `AlarmAlertFullScreenActivity`，占满屏幕并可上滑关闭；不再自建响铃页。支持 MIUI 中文闹钟铃声选择与试听、直接联动系统闹钟音量、震动开关和自动停止时长。
 - **后台静默配置权限**：启动或升级后自动在后台补齐通知、定位、精确闹钟、Doze 与保活配置，只写日志，不再占用主页入口或弹出应用内配置框。
 - **静默自检**：内置不发声的调度测试，验证 AlarmManager → 接收器 → 前台服务 → 自动停止的完整链路，并以 0 增益验证所选铃声可解码启动，适合开发和验收时使用。
 - **重启恢复**：Android 开机、应用更新、时间/时区变化后自动重排；MIUI 拦截第三方开机广播时，由 Magisk `service.d` 脚本显式唤起接收器完成重排。
@@ -96,13 +96,13 @@ EoT = \text{真太阳时} - \text{平太阳时}
 从 [Releases](../../releases) 下载最新版 APK，例如：
 
 ```text
-TrueSolarAlarm-v1.6.0-debug.apk
+TrueSolarAlarm-v1.6.1-debug.apk
 ```
 
 使用 ADB 安装：
 
 ```powershell
-adb install -r TrueSolarAlarm-v1.6.0-debug.apk
+adb install -r TrueSolarAlarm-v1.6.1-debug.apk
 ```
 
 ### 配置 Vector
@@ -134,7 +134,7 @@ adb shell su -c "/data/adb/lspd/cli scope get com.beike.truesolaralarm"
 如果需要在开机后自动补授权限、配置 Vector 作用域和重排闹钟，可在 Magisk 中刷入：
 
 ```text
-TrueSolarAlarm-root-helper-v1.6.0.zip
+TrueSolarAlarm-root-helper-v1.6.1.zip
 ```
 
 也可以在电脑上运行：
@@ -183,7 +183,7 @@ powershell -ExecutionPolicy Bypass -File .\root-helper\setup-root.ps1
 
 - 经度、纬度；
 - 闹钟铃声（也可直接点击主页“闹钟铃声”入口）；
-- 闹钟音量比例；
+- 闹钟音量（直接联动系统 `STREAM_ALARM`，与 MIUI 音量面板最后一条“闹钟音量”同步）；
 - 响铃时是否震动；
 - 自动停止时长（0 表示持续响铃，直到手动停止；非 0 会映射到系统时钟原生闹钟的超时关闭机制）。
 
@@ -204,7 +204,7 @@ powershell -ExecutionPolicy Bypass -File .\root-helper\setup-root.ps1
 
 v1.6.0 起不再使用本应用自建的响铃页，而是把到点请求交给 MIUI 系统时钟原生 `AlarmService`：
 
-1. 应用把所选铃声、震动、音量与自动停止分钟数写入系统时钟可解析的 `Alarm` 数据；
+1. 应用把所选铃声、震动与自动停止分钟数写入系统时钟可解析的 `Alarm` 数据；响铃音量使用系统当前闹钟音量（`STREAM_ALARM`），触发时不再覆盖；
 2. Vector 模块在时钟进程内启动系统原生 `AlarmService`，并让亮屏解锁状态也打开系统原生 `AlarmAlertFullScreenActivity`；
 3. 界面、铃声、震动、锁屏/亮屏全屏占满与“上滑关闭闹钟”全部由 MIUI 系统时钟自己负责；
 4. 在原生全屏页上滑关闭后，系统 `AlarmService` 同步停止；应用设置的非 0 自动停止分钟数会覆盖系统默认的 10 分钟超时。
@@ -215,6 +215,7 @@ v1.6.0 起不再使用本应用自建的响铃页，而是把到点请求交给 
 
 点击“静默测试与日志”可以选择：
 
+- **立即响铃（人工验收）**：按当前铃声、系统闹钟音量、震动与自动停止配置，立刻打开 MIUI 系统时钟原生响铃全屏页；可像普通系统闹钟一样上滑关闭，用于人工验收；
 - **2 分钟后**：安排一次 2 分钟后的静默测试，验证完整的 AlarmManager → Receiver → 前台服务链路；
 - **立即自检**：立即启动前台服务并验证通知，同时以 0 增益验证所选铃声可解码启动（静音，不经过闹钟调度）；
 - **日志**：查看应用内最近触发记录，包括后台权限配置日志。
@@ -307,6 +308,8 @@ MIUI 可能拦截第三方应用的 `BOOT_COMPLETED`。`/data/adb/service.d/true
 | `BOOT_OR_UPDATE` | 收到开机或应用更新广播 |
 | `TEST_ALARM_FIRED` | 测试触发 |
 | `RINGING_SERVICE_START` / `SILENT_TEST_STOPPED` | 前台服务启动/静默测试停止 |
+| `USER_CLICK_RING_NOW` | 用户在“静默测试与日志”点击“立即响铃（人工验收）” |
+| `SYSTEM_ALARM_VOLUME_SET` | 应用音量滑块已写入系统 `STREAM_ALARM` 音量 |
 | `ALARM_FIRED` | 正式闹钟触发 |
 
 ---
@@ -479,6 +482,7 @@ TrueSolarAlarm/
 ## 更新日志与发布
 
 - [CHANGELOG.md](CHANGELOG.md)
+- [v1.6.1 发布说明](docs/RELEASE-v1.6.1.md)
 - [v1.6.0 发布说明](docs/RELEASE-v1.6.0.md)
 - [v1.5.0 发布说明](docs/RELEASE-v1.5.0.md)
 - [v1.4.1 发布说明](docs/RELEASE-v1.4.1.md)
@@ -486,7 +490,7 @@ TrueSolarAlarm/
 
 当前版本的关键变化：
 
-- 响铃改为直接复用 MIUI 系统时钟原生 `AlarmService` 与全屏 `AlarmAlertFullScreenActivity`，亮屏解锁与锁屏均全屏占满、上滑关闭；删除自建 `AlarmAlertActivity`；
-- 应用内闹钟铃声列表接入 MIUI 系统时钟完整 35 个中文铃声（中文名 + 时长），并支持点击即时试听与切换/取消/确定时停止；
-- “响铃与位置”弹窗补充十进制、度分秒与整秒截断展示，明确来源为小米指南针 `miui_compass`；
+- 应用内音量滑块直接联动并显示系统闹钟音量（`STREAM_ALARM`），与 MIUI 音量面板最后一条闹钟音量保持一致；触发响铃时不再用应用旧值覆盖系统音量；
+- “静默测试与日志”新增“立即响铃（人工验收）”，点击后立即调用 MIUI 系统时钟原生响铃全屏页，可手动上滑关闭；
+- 响铃继续复用 MIUI 系统时钟原生 `AlarmService` 与全屏 `AlarmAlertFullScreenActivity`，亮屏解锁与锁屏均全屏占满；
 - 自动停止分钟数映射到系统原生闹钟超时机制，0 表示持续响铃。

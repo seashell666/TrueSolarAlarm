@@ -1,5 +1,26 @@
 # 更新日志
 
+## v1.6.1 — 2026-12-21
+
+### 音量滑块联动系统闹钟音量
+
+- “响铃与位置”弹窗的音量滑块改为直接读取并写入系统 `STREAM_ALARM`（`AudioManager.getStreamMaxVolume` / `getStreamVolume` / `setStreamVolume`）；拖动即同步调整手机音量面板最后一条带闹钟图标的系统闹钟音量，标签改为“音量（系统闹钟）”。
+- 主页摘要实时读取系统 `STREAM_ALARM` 百分比；应用内旧 `volume` 偏好不再覆盖真实响铃音量。
+- `NativeSystemAlarm` 触发时不再调用 `applyAlarmVolume` 写入旧音量比例，只记录当前 `systemAlarmVolumePercent`；`RingingService` 非静默回退也交由系统 `STREAM_ALARM` 决定，仅静默自检时压到 0。
+- `AndroidManifest.xml` 增加 `MODIFY_AUDIO_SETTINGS` 权限；拖动结束写日志 `SYSTEM_ALARM_VOLUME_SET`。
+
+### 静默测试与日志：立即响铃（人工验收）
+
+- 重做“静默测试与日志”弹窗：顶部新增“立即响铃（人工验收）”，点击后通过 `ACTION_TEST_FIRE` 非静默测试链路复用 `NativeSystemAlarm` 立即启动 MIUI 系统时钟原生 `AlarmService` 与全屏 `AlarmAlertFullScreenActivity`，可像普通系统闹钟一样手动上滑关闭。
+- 保留“立即自检”“2 分钟后”“日志”三个静默测试/日志入口；点击操作写日志 `USER_CLICK_RING_NOW`。
+
+### 真机验证（f2cf833f）
+
+- `testDebugUnitTest` 与 `assembleDebug` 通过，产物 versionCode 11 / versionName 1.6.1；`adb install -r` 成功。
+- 系统 `STREAM_ALARM` 为 15/15 时弹窗显示 100%；拖动到 6/15 后界面显示 40%，`cmd media_session volume --stream 4 --get` 同时返回 `volume is 6 in range [1..15]`，日志 `SYSTEM_ALARM_VOLUME_SET index=6 max=15 percent=40`；取消弹窗后偏好 `volume` 保持 0.85 未被改写。
+- 将系统闹钟音量临时设为 1 后点击“立即响铃（人工验收）”：日志依次出现 `USER_CLICK_RING_NOW`、`TEST_ALARM_FIRED ... silent=false`、`NATIVE_ALARM_TRIGGER_SENT ... systemAlarmVolumePercent=7`、`NATIVE_ALARM_DISPATCHED`；前台窗口切换到系统时钟 `AlarmAlertFullScreenActivity`，全屏显示“真太阳时 23:00 / 滑动关闭闹钟”。
+- 上滑关闭后前台回到 `MainActivity`，系统时钟 `AlarmService` 已停止；恢复系统 `STREAM_ALARM` 为 15 后重新进入主页，摘要显示“音量 100% · 震动 · 1 分钟自停”。
+
 ## v1.6.0 — 2026-12-21
 
 ### 复用系统时钟原生响铃界面

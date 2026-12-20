@@ -82,6 +82,33 @@ object RootGranter {
             settings put global location_mode 3 2>/dev/null || true
             cmd deviceidle whitelist +"${'$'}PKG" 2>/dev/null || dumpsys deviceidle whitelist +"${'$'}PKG" 2>/dev/null || echo "WARN:DOZE_WHITELIST"
             cmd appops write-settings 2>/dev/null || true
+            echo TS_VECTOR_BEGIN
+            if [ -x /data/adb/lspd/cli ]; then
+                /data/adb/lspd/cli modules enable "${'$'}PKG" 2>&1 || echo "WARN:VECTOR_ENABLE"
+                /data/adb/lspd/cli scope set "${'$'}PKG" com.android.deskclock/0 com.miui.compass/0 2>&1 || echo "WARN:VECTOR_SCOPE"
+                /data/adb/lspd/cli scope ls "${'$'}PKG" 2>/dev/null || true
+                am force-stop com.android.deskclock 2>/dev/null || true
+                am force-stop com.miui.compass 2>/dev/null || true
+            else
+                echo "WARN:VECTOR_CLI_MISSING"
+            fi
+            # MIUI 会拦截第三方应用的 BOOT_COMPLETED；通过 Magisk service.d 在开机完成后
+            # 以 root 身份显式唤起本应用接收器，确保重启后自动重排次日精确闹钟。
+            echo TS_BOOT_SCRIPT_BEGIN
+            mkdir -p /data/adb/service.d
+            cat > /data/adb/service.d/true_solar_alarm_boot.sh <<'EOF_BOOT'
+            #!/system/bin/sh
+            i=0
+            while [ "${'$'}(getprop sys.boot_completed)" != "1" ] && [ "${'$'}i" -lt 60 ]; do
+              sleep 2
+              i="${'$'}((i+1))"
+            done
+            sleep 8
+            /system/bin/am broadcast --include-stopped-packages -n com.beike.truesolaralarm/.BootReceiver -a android.intent.action.BOOT_COMPLETED --user 0 >/dev/null 2>&1
+            exit 0
+            EOF_BOOT
+            chmod 755 /data/adb/service.d/true_solar_alarm_boot.sh
+            ls -l /data/adb/service.d/true_solar_alarm_boot.sh 2>/dev/null || true
             echo TS_EXACT_OP_BEGIN
             appops get "${'$'}PKG" SCHEDULE_EXACT_ALARM 2>/dev/null || true
             echo TS_DOZE_BEGIN
@@ -91,6 +118,8 @@ object RootGranter {
             dumpsys package "${'$'}PKG" 2>/dev/null | grep -E "ACCESS_FINE_LOCATION|POST_NOTIFICATIONS|SCHEDULE_EXACT_ALARM" || true
             echo TS_MIUI_BEGIN
             appops get "${'$'}PKG" 2>/dev/null | grep -E "MIUIOP|RUN_ANY_IN_BACKGROUND|SCHEDULE_EXACT_ALARM" || true
+            echo TS_VECTOR_STATUS_BEGIN
+            /data/adb/lspd/cli modules ls 2>/dev/null | grep "${'$'}PKG" || true
             echo TS_ROOT_END
         """.trimIndent()
 

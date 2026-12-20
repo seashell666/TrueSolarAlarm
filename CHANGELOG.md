@@ -1,5 +1,37 @@
 # 更新日志
 
+## v1.4.1 — 2026-12-20
+
+### 系统时钟入口与隐藏桌面图标
+
+- 移除桌面 `MAIN/LAUNCHER` 入口，桌面不再显示“真太阳闹钟”图标；`MainActivity` 仍可被系统时钟菜单直接拉起。
+- 同一 APK 同时声明为 Vector/Xposed 模块：挂接 MIUI 系统时钟“闹钟”页三点菜单，在“设置”上一行加入“真太阳时”，菜单顺序为“作息管理 → 生活早报（若系统显示）→ 真太阳时 → 设置”。
+- 兼容两种时钟菜单实现：新版 `TabNavigatorContentFragment`（时钟 15.37.0）与旧版 `DeskClockTabActivity`（时钟 13.63.0）。
+- 模块作用域：`com.android.deskclock`（时钟菜单入口）与 `com.miui.compass`（指南针最近经纬度）。
+
+### 指南针经纬度替代卫星搜索
+
+- 新增 `CompassLocationHook`：挂接小米指南针 `CompassDataManager.updateLocation(Location)`，把最新经纬度、精度和时间通过显式广播发送给真太阳闹钟。
+- 新增 `CompassLocationReceiver` 与 `miui_compass` 偏好存储；指南针刷新时，已打开的“响铃与位置”弹窗会即时回填、保存并重排闹钟。
+- 点击“获取当前精确位置”不再搜索卫星、不再等待 60 秒：先读取指南针最近定位，没有再读取系统 `gps/network/fused/passive` 的最近位置；两者都没有时才打开系统指南针并提示返回自动填入。
+- 定位路径完全移除 Root 请求：点击“获取当前精确位置”不会弹出 Magisk 授权或应用内 Root 进度框。
+
+### 永久 Root 与重启恢复
+
+- 首次 Root 授权成功后由 Magisk 永久记住本应用 UID；后续重复执行 Root 配置不再弹 Magisk 授权框。
+- 应用升级安装后若 MIUI 重置了运行时权限，启动时检测版本变化并静默重跑 Root 配置，不弹任何对话框，自动补回定位、通知等权限。
+- Root 配置写入 `/data/adb/service.d/true_solar_alarm_boot.sh`：系统启动完成后等待 8 秒，显式广播 `BOOT_COMPLETED` 给 `BootReceiver`，绕开 MIUI 拦截第三方开机广播，自动重排下一次精确闹钟。
+- `root-helper/setup-root.ps1`、`setup-root.sh` 与 Magisk 模块 `service.sh` 同步双作用域、权限补授、service.d 脚本和开机重排逻辑。
+
+### 真机验证
+
+- `testDebugUnitTest` 与 `assembleDebug` 通过，产物 `TrueSolarAlarm-v1.4.1-debug.apk`（versionCode 8）。
+- 两机实测：桌面启动入口移除；时钟三点菜单出现“真太阳时”且位于“设置”上一行；点击可打开 `MainActivity`。
+- 两机实测：指南针刷新产生 `compass location broadcast`，应用保存 `miui_compass` 经纬度；点击“获取当前精确位置”约 50ms 返回并重算，界面显示 `miui_compass`，全程无 Root 弹窗。
+- 两机实测：升级安装后静默补授成功，`ACCESS_FINE_LOCATION`、`POST_NOTIFICATIONS` 均为 `granted=true`，焦点保持在应用界面。
+- `f2cf833f` 实测：强制 Doze 深睡（`mState=IDLE`）下 2 分钟静默测试准点触发，偏差 25ms，日志完整记录 `TEST_ALARM_FIRED`、`RINGING_SERVICE_START`、`SILENT_TEST_STOPPED`。
+- `f2cf833f` 实测：隔离重启不手动广播，自动出现 `BOOT_OR_UPDATE`、`SCHEDULE_NEXT reason=boot:...`，`dumpsys alarm` 恢复 `23:21:10.205` 的 `RTC_WAKEUP` 精确闹钟。
+
 ## v1.3.0 — 2026-12-20
 
 ### 定位与 Root 一键配置

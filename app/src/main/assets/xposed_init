@@ -1,0 +1,2 @@
+com.beike.truesolaralarm.xposed.ClockEntryHook
+com.beike.truesolaralarm.xposed.CompassLocationHook

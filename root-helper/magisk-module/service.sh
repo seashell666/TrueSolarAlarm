@@ -37,4 +37,19 @@ done
 /system/bin/cmd deviceidle whitelist +"$PKG" 2>/dev/null || true
 /system/bin/cmd appops write-settings 2>/dev/null || true
 
+# Vector / LSPosed：开机后确保时钟菜单与指南针位置模块作用域生效。
+if [ -x /data/adb/lspd/cli ]; then
+  /data/adb/lspd/cli modules enable "$PKG" 2>/dev/null || true
+  /data/adb/lspd/cli scope set "$PKG" com.android.deskclock/0 com.miui.compass/0 2>/dev/null || true
+fi
+
+# MIUI 可能拦截第三方 BOOT_COMPLETED，等系统启动完成后显式唤起接收器重排闹钟。
+i=0
+while [ "$(getprop sys.boot_completed)" != "1" ] && [ "$i" -lt 60 ]; do
+  sleep 2
+  i=$((i+1))
+done
+sleep 8
+/system/bin/am broadcast --include-stopped-packages -n com.beike.truesolaralarm/.BootReceiver -a android.intent.action.BOOT_COMPLETED --user 0 >/dev/null 2>&1 || true
+
 exit 0

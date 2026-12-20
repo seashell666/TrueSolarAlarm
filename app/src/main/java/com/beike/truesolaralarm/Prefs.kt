@@ -23,6 +23,47 @@ object Prefs {
         const val RING_MINUTES = "ring_minutes"
         const val ROOT_GRANTED = "root_granted"
         const val ROOT_REQUESTED = "root_requested"
+        const val LAST_GRANT_VERSION = "last_grant_version"
+        const val COMPASS_LAT = "compass_lat"
+        const val COMPASS_LON = "compass_lon"
+        const val COMPASS_ACC = "compass_acc"
+        const val COMPASS_TIME = "compass_time"
+    }
+
+    data class CompassFix(
+        val latitude: Double,
+        val longitude: Double,
+        val accuracyMeters: Float,
+        val timeMillis: Long
+    )
+
+    fun saveCompassFix(context: Context, fix: CompassFix) {
+        get(context).edit()
+            .putLong(Key.COMPASS_LAT, java.lang.Double.doubleToRawLongBits(fix.latitude))
+            .putLong(Key.COMPASS_LON, java.lang.Double.doubleToRawLongBits(fix.longitude))
+            .putFloat(Key.COMPASS_ACC, fix.accuracyMeters)
+            .putLong(Key.COMPASS_TIME, fix.timeMillis)
+            .apply()
+    }
+
+    fun loadCompassFix(context: Context): CompassFix? {
+        val sp = get(context)
+        if (!sp.contains(Key.COMPASS_TIME)) return null
+        val lat = java.lang.Double.longBitsToDouble(
+            sp.getLong(Key.COMPASS_LAT, java.lang.Double.doubleToLongBits(Double.NaN))
+        )
+        val lon = java.lang.Double.longBitsToDouble(
+            sp.getLong(Key.COMPASS_LON, java.lang.Double.doubleToLongBits(Double.NaN))
+        )
+        if (!lat.isFinite() || !lon.isFinite() || lat !in -90.0..90.0 || lon !in -180.0..180.0) {
+            return null
+        }
+        return CompassFix(
+            latitude = lat,
+            longitude = lon,
+            accuracyMeters = sp.getFloat(Key.COMPASS_ACC, -1f),
+            timeMillis = sp.getLong(Key.COMPASS_TIME, 0L)
+        )
     }
 
     fun get(context: Context) =
@@ -67,5 +108,12 @@ object Prefs {
 
     fun setRootRequested(context: Context, requested: Boolean) {
         get(context).edit().putBoolean(Key.ROOT_REQUESTED, requested).apply()
+    }
+
+    fun lastGrantVersion(context: Context): Int =
+        get(context).getInt(Key.LAST_GRANT_VERSION, 0)
+
+    fun setLastGrantVersion(context: Context, versionCode: Int) {
+        get(context).edit().putInt(Key.LAST_GRANT_VERSION, versionCode).apply()
     }
 }

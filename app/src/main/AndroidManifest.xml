@@ -24,15 +24,11 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.TrueSolarAlarm">
 
+        <!-- 桌面隐藏图标：不再声明 MAIN/LAUNCHER；唯一入口为系统时钟三点菜单“真太阳时”。 -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:launchMode="singleTop">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
+            android:launchMode="singleTop" />
 
         <activity
             android:name=".AlarmAlertActivity"
@@ -42,6 +38,14 @@
             android:showOnLockScreen="true"
             android:taskAffinity=""
             android:turnScreenOn="true" />
+
+        <receiver
+            android:name=".CompassLocationReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.beike.truesolaralarm.LOCATION_FROM_COMPASS" />
+            </intent-filter>
+        </receiver>
 
         <receiver
             android:name=".AlarmReceiver"
@@ -88,5 +92,19 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="true_solar_alarm_ringing" />
         </service>
+
+        <!-- Vector / LSPosed 模块声明：同一 APK，既是被启动的 App，也是系统时钟菜单入口模块。 -->
+        <meta-data
+            android:name="xposedmodule"
+            android:value="true" />
+        <meta-data
+            android:name="xposeddescription"
+            android:value="在 MIUI 系统时钟“闹钟”页三点菜单增加“真太阳时”入口，并从 MIUI 指南针读取最近经纬度" />
+        <meta-data
+            android:name="xposedminversion"
+            android:value="82" />
+        <meta-data
+            android:name="xposedscope"
+            android:resource="@array/xposed_scope" />
     </application>
 </manifest>

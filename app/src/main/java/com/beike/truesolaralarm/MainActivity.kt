@@ -1,7 +1,10 @@
 package com.beike.truesolaralarm
 
+import android.content.BroadcastReceiver
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.res.ColorStateList
 import android.net.Uri
 import android.os.Build
@@ -534,7 +537,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val locationStatus = text(
-            "使用手机 GNSS 卫星定位，不插卡、不联网也能获取经纬度。",
+            "直接读取小米指南针/系统最近位置，不搜索卫星、无需等待。",
             11.5f,
             R.color.ink3
         ).apply { setLineSpacing(dp(3f).toFloat(), 1.2f) }
@@ -580,25 +583,11 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        fun startGpsLocate() {
-            if (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) !=
-                android.content.pm.PackageManager.PERMISSION_GRANTED
-            ) {
-                locationStatus.text = "定位权限尚未由 Root 授予，正在执行授权脚本；若 Magisk 弹窗出现请选择允许。"
-                requestRootPermissions(showResultDialog = false) { granted ->
-                    if (granted) startGpsLocate() else {
-                        locateButton.isEnabled = true
-                        locateButton.text = "获取当前精确位置"
-                        locationStatus.text = "Root 未完成，无法自动授予定位权限。可先在“权限与保活”中执行 Root。"
-                    }
-                }
-                return
-            }
-
+        fun startCompassLocate() {
             locateButton.isEnabled = false
-            locateButton.text = "正在搜索卫星…"
-            locationStatus.text = "正在获取 GNSS 位置；室内可能失败，请到窗边或室外等待。"
-            AlarmLog.log(this, "GPS_LOCATE_BEGIN")
+            locateButton.text = "正在读取指南针位置…"
+            locationStatus.text = "读取 MIUI 指南针与系统最近位置，不搜索卫星。"
+            AlarmLog.log(this, "LOCATION_READ_BEGIN")
 
             GpsLocator.locate(this) { result ->
                 if (isFinishing || isDestroyed) return@locate
@@ -612,9 +601,9 @@ class MainActivity : AppCompatActivity() {
                         val accuracy = if (fix.accuracyMeters >= 0f) {
                             "±${fix.accuracyMeters.roundToInt()}m"
                         } else "精度未知"
-                        val next = saveAndReschedule("gps_location", showToast = false)
+                        val next = saveAndReschedule("compass_location", showToast = false)
                         locationStatus.text = buildString {
-                            append("已定位：")
+                            append("已读取：")
                             append(String.format(Locale.US, "%.6f", fix.latitude))
                             append(", ")
                             append(String.format(Locale.US, "%.6f", fix.longitude))
@@ -623,24 +612,62 @@ class MainActivity : AppCompatActivity() {
                         }
                         AlarmLog.log(
                             this,
-                            "GPS_LOCATE_SUCCESS",
+                            "LOCATION_READ_SUCCESS",
                             mapOf(
                                 "longitude" to fix.longitude,
                                 "latitude" to fix.latitude,
                                 "accuracyM" to fix.accuracyMeters,
-                                "provider" to fix.provider
+                                "provider" to fix.provider,
+                                "timeMillis" to fix.timeMillis
                             )
                         )
                     }
                     is GpsLocator.Result.Failure -> {
                         locationStatus.text = result.message
-                        AlarmLog.log(this, "GPS_LOCATE_FAILED", mapOf("error" to result.message))
+                        AlarmLog.log(this, "LOCATION_READ_FAILED", mapOf("error" to result.message))
+                        openMiuiCompass()
                     }
                 }
             }
         }
 
-        locateButton.setOnClickListener { startGpsLocate() }
+        locateButton.setOnClickListener { startCompassLocate() }
+
+        // 系统指南针拿到位置后，Vector 会广播到本应用；弹窗打开时即时回填。
+        val compassFilter = IntentFilter(CompassLocationReceiver.ACTION_LOCATION_FROM_COMPASS)
+        val compassReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                val lat = intent?.getDoubleExtra(CompassLocationReceiver.EXTRA_LATITUDE, Double.NaN)
+                    ?: return
+                val lon = intent?.getDoubleExtra(CompassLocationReceiver.EXTRA_LONGITUDE, Double.NaN)
+                    ?: return
+                if (!lat.isFinite() || !lon.isFinite()) return
+                if (lat !in -90.0..90.0 || lon !in -180.0..180.0) return
+                val acc = intent.getFloatExtra(CompassLocationReceiver.EXTRA_ACCURACY, -1f)
+                longitudeEdit.setText(String.format(Locale.US, "%.6f", lon))
+                latitudeEdit.setText(String.format(Locale.US, "%.6f", lat))
+                val next = saveAndReschedule("compass_location", showToast = false)
+                val accuracy = if (acc >= 0f) "±${acc.roundToInt()}m" else "精度未知"
+                locationStatus.text = buildString {
+                    append("已从指南针读取：")
+                    append(String.format(Locale.US, "%.6f", lat))
+                    append(", ")
+                    append(String.format(Locale.US, "%.6f", lon))
+                    append("（$accuracy）。")
+                    append(if (next != null) "已保存并重算：${next.beijingText()}" else "已保存。")
+                }
+                locateButton.isEnabled = true
+                locateButton.text = "重新获取当前位置"
+                AlarmLog.log(this@MainActivity, "COMPASS_LOCATION_APPLIED")
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(compassReceiver, compassFilter, Context.RECEIVER_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(compassReceiver, compassFilter)
+        }
+        var compassReceiverRegistered = true
 
         container.addView(formLabel("经度"))
         container.addView(longitudeEdit)
@@ -663,8 +690,29 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("保存并重算") { _, _ -> saveAndReschedule("settings_save") }
             .setNegativeButton("取消", null)
             .create()
+        dialog.setOnDismissListener {
+            if (compassReceiverRegistered) {
+                runCatching { unregisterReceiver(compassReceiver) }
+                compassReceiverRegistered = false
+            }
+        }
         dialog.show()
         fillTwoDialogButtons(dialog)
+    }
+
+    private fun openMiuiCompass(): Boolean {
+        val intent = packageManager.getLaunchIntentForPackage("com.miui.compass")
+        if (intent == null) {
+            Toast.makeText(this, "未找到系统指南针", Toast.LENGTH_SHORT).show()
+            return false
+        }
+        return try {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+            true
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     private fun formLabel(value: String): TextView = text(value, 13f, R.color.ink2, true).apply {
@@ -796,9 +844,30 @@ class MainActivity : AppCompatActivity() {
         fillSingleDialogButton(dialog)
     }
 
+    private fun currentVersionCode(): Int {
+        val info = packageManager.getPackageInfo(packageName, 0)
+        return if (Build.VERSION.SDK_INT >= 28) {
+            info.longVersionCode.toInt()
+        } else {
+            @Suppress("DEPRECATION")
+            info.versionCode
+        }
+    }
+
     private fun maybeAutoRequestRoot() {
         if (isFinishing || isDestroyed) return
-        if (Prefs.wasRootRequested(this) || Prefs.isRootGranted(this)) return
+        if (Prefs.isRootGranted(this)) {
+            // 升级安装可能重置运行时权限；Magisk 已永久记住本 UID，这里静默补授一次，不弹任何框。
+            if (Prefs.lastGrantVersion(this) != currentVersionCode()) {
+                requestRootPermissions(
+                    showResultDialog = false,
+                    showProgressDialog = false,
+                    showSuccessToast = false
+                )
+            }
+            return
+        }
+        if (Prefs.wasRootRequested(this)) return
         // 不额外弹应用内说明框；唯一需要人工处理的是 Magisk 自身的授权弹窗。
         // 只有 Root 成功后才标记完成；若 Magisk 拒绝或超时，下次启动继续请求。
         requestRootPermissions(showResultDialog = false) { granted ->
@@ -808,15 +877,19 @@ class MainActivity : AppCompatActivity() {
 
     private fun requestRootPermissions(
         showResultDialog: Boolean = true,
+        showProgressDialog: Boolean = true,
+        showSuccessToast: Boolean = true,
         onFinished: ((Boolean) -> Unit)? = null
     ) {
         if (rootRequesting) return
         rootRequesting = true
         rootProgressDialog?.dismiss()
-        rootProgressDialog = AlertDialog.Builder(this)
-            .setMessage("正在请求 Root，请在 Magisk 弹窗中允许…")
-            .setCancelable(false)
-            .show()
+        if (showProgressDialog) {
+            rootProgressDialog = AlertDialog.Builder(this)
+                .setMessage("正在请求 Root，请在 Magisk 弹窗中允许…")
+                .setCancelable(false)
+                .show()
+        }
         AlarmLog.log(this, "ROOT_REQUEST_BEGIN")
 
         Thread {
@@ -840,7 +913,10 @@ class MainActivity : AppCompatActivity() {
                 refreshInfo()
 
                 if (result.rootGranted) {
-                    Toast.makeText(this, "Root 权限配置完成", Toast.LENGTH_SHORT).show()
+                    Prefs.setLastGrantVersion(this, currentVersionCode())
+                    if (showSuccessToast) {
+                        Toast.makeText(this, "Root 权限配置完成", Toast.LENGTH_SHORT).show()
+                    }
                 } else if (showResultDialog) {
                     val hint = if (!result.suAvailable) {
                         "未检测到 su/Magisk。请确认新机已安装 Magisk，或用电脑端 root-helper 脚本授权。"

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Vector / LSPosed 推荐作用域：系统时钟（菜单入口）与系统指南针（经纬度来源）。 -->
+    <string-array name="xposed_scope">
+        <item>com.android.deskclock</item>
+        <item>com.miui.compass</item>
+    </string-array>
+</resources>

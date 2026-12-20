@@ -9,6 +9,9 @@ captures/
 .externalNativeBuild/
 .cxx/
 
+# 本地反编译资料（体积较大，仅用于对照 MIUI 时钟/指南针实现）
+/reverse/
+
 # 构建日志与本地打包产物
 build-*.log
 *.apk

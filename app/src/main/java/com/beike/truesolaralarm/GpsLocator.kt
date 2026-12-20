@@ -1,18 +1,19 @@
 package com.beike.truesolaralarm
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
-import android.location.Location
-import android.location.LocationListener
+import android.content.pm.PackageManager
 import android.location.LocationManager
-import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * 只使用系统 GNSS/GPS 定位，不依赖网络定位或 Google 服务。
- * 无网络时仍可接收卫星信号，但冷启动和室内定位可能较慢或失败。
+ * 不再等待卫星搜索。直接读取两处已经存在的“最近位置”：
+ * 1) Vector 从 MIUI 指南针进程广播并保存的指南针坐标；
+ * 2) 系统 LocationManager 中各 provider 的 getLastKnownLocation（gps/network/fused/passive）。
+ *
+ * 两条路径都是即时返回；取时间戳最新的一条。没有数据时由界面引导打开系统指南针。
  */
 object GpsLocator {
 
@@ -32,87 +33,61 @@ object GpsLocator {
     @SuppressLint("MissingPermission")
     fun locate(
         context: Context,
-        timeoutMs: Long = 60_000L,
         onResult: (Result) -> Unit
     ) {
-        val lm = context.getSystemService(LocationManager::class.java)
-        if (lm == null) {
-            onResult(Result.Failure("系统不支持定位服务"))
-            return
-        }
-
-        val provider = when {
-            lm.isProviderEnabled(LocationManager.GPS_PROVIDER) -> LocationManager.GPS_PROVIDER
-            lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
-            else -> null
-        }
-
-        if (provider == null) {
-            onResult(Result.Failure("定位开关未开启；Root 脚本会尝试打开系统定位，也可下拉通知栏手动开启"))
-            return
-        }
-
-        val finished = AtomicBoolean(false)
+        val app = context.applicationContext
         val handler = Handler(Looper.getMainLooper())
-        lateinit var listener: LocationListener
+        Thread {
+            val fixes = mutableListOf<Fix>()
 
-        fun complete(result: Result) {
-            if (!finished.compareAndSet(false, true)) return
-            handler.removeCallbacksAndMessages(null)
-            runCatching { lm.removeUpdates(listener) }
-            onResult(result)
-        }
-
-        listener = object : LocationListener {
-            override fun onLocationChanged(location: Location) {
-                complete(
-                    Result.Success(
-                        Fix(
-                            latitude = location.latitude,
-                            longitude = location.longitude,
-                            accuracyMeters = if (location.hasAccuracy()) location.accuracy else -1f,
-                            provider = location.provider ?: provider,
-                            timeMillis = location.time
-                        )
-                    )
+            Prefs.loadCompassFix(app)?.let { saved ->
+                fixes += Fix(
+                    latitude = saved.latitude,
+                    longitude = saved.longitude,
+                    accuracyMeters = saved.accuracyMeters,
+                    provider = "miui_compass",
+                    timeMillis = saved.timeMillis
                 )
             }
 
-            override fun onProviderEnabled(provider: String) {}
-            override fun onProviderDisabled(provider: String) {}
-            @Deprecated("Deprecated in Android Q")
-            override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
-        }
+            try {
+                val fine = app.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) ==
+                    PackageManager.PERMISSION_GRANTED
+                val coarse = app.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) ==
+                    PackageManager.PERMISSION_GRANTED
+                if (fine || coarse) {
+                    val lm = app.getSystemService(LocationManager::class.java)
+                    if (lm != null) {
+                        for (name in listOf("gps", "network", "fused", "passive")) {
+                            try {
+                                val loc = lm.getLastKnownLocation(name) ?: continue
+                                if (!loc.latitude.isFinite() || !loc.longitude.isFinite()) continue
+                                if (loc.latitude !in -90.0..90.0 || loc.longitude !in -180.0..180.0) continue
+                                fixes += Fix(
+                                    latitude = loc.latitude,
+                                    longitude = loc.longitude,
+                                    accuracyMeters = if (loc.hasAccuracy()) loc.accuracy else -1f,
+                                    provider = "last:${loc.provider ?: name}",
+                                    timeMillis = if (loc.time > 0L) loc.time else System.currentTimeMillis()
+                                )
+                            } catch (_: SecurityException) {
+                            } catch (_: IllegalArgumentException) {
+                            } catch (_: Throwable) {
+                            }
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            }
 
-        handler.postDelayed({
-            val last = runCatching {
-                lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)
-                    ?: lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
-            }.getOrNull()
-
-            if (last != null && last.latitude in -90.0..90.0 && last.longitude in -180.0..180.0) {
-                complete(
-                    Result.Success(
-                        Fix(
-                            latitude = last.latitude,
-                            longitude = last.longitude,
-                            accuracyMeters = if (last.hasAccuracy()) last.accuracy else -1f,
-                            provider = "last:${last.provider}",
-                            timeMillis = last.time
-                        )
-                    )
-                )
+            // 优先使用 Vector 从 MIUI 指南针进程广播来的坐标；没有指南针数据时再回退系统最近位置。
+            val best = fixes.firstOrNull { it.provider == "miui_compass" } ?: fixes.maxByOrNull { it.timeMillis }
+            val result = if (best != null) {
+                Result.Success(best)
             } else {
-                complete(Result.Failure("暂未收到卫星位置。请到窗边或室外稍等，首次 GNSS 冷启动可能需要数十秒到数分钟。"))
+                Result.Failure("暂无可用的指南针或系统最近位置。已为你打开系统指南针，获取后返回本应用即可自动填入。")
             }
-        }, timeoutMs)
-
-        try {
-            lm.requestSingleUpdate(provider, listener, Looper.getMainLooper())
-        } catch (security: SecurityException) {
-            complete(Result.Failure("定位权限尚未授予；请先完成一次 Root 授权，或在系统权限中允许位置。"))
-        } catch (t: Throwable) {
-            complete(Result.Failure("启动定位失败：${t.message}"))
-        }
+            handler.post { onResult(result) }
+        }.start()
     }
 }

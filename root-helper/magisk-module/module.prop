@@ -1,6 +1,6 @@
 id=true_solar_alarm_root_helper
 name=True Solar Alarm Root Helper
-version=v1.3.0
-versionCode=3
+version=v1.4.1
+versionCode=5
 author=Beike
-description=开机后为博罗真太阳闹钟补授通知、定位、精确闹钟、后台、Doze、全屏 Intent 和可写 MIUI AppOp。不参与时间计算。
+description=开机后为真太阳闹钟补授通知、定位、精确闹钟、后台、Doze、全屏 Intent、MIUI AppOp，并自动启用 Vector 的时钟菜单入口与指南针经纬度模块。不参与时间计算。

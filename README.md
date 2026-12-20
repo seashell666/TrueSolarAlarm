@@ -160,7 +160,25 @@ C:\windows软件编译\android-sdk\platform-tools\adb.exe
 adb install -r "C:\Users\Administrator\Doubao\chats\2026-12-20\new-chat\TrueSolarAlarm\app\build\outputs\apk\debug\app-debug.apk"
 ```
 
-手机允许 USB 调试后，执行 root 授权脚本：
+### 首次启动的 Root 授权
+
+v1.1.0 及以上版本首次启动时会先申请通知权限，随后弹出 Root 授权说明。点击“立即请求”后，App 会主动执行 `su`，此时 Magisk 才会显示超级用户授权弹窗。
+
+在 Magisk 弹窗中选择允许；如果有“记住授权/永久允许”选项，请勾选。授权成功后 App 会自动执行：
+
+- `pm grant ... POST_NOTIFICATIONS`
+- `appops ... SCHEDULE_EXACT_ALARM allow`
+- Android 14+ 的 `USE_FULL_SCREEN_INTENT` AppOps
+- 后台运行 AppOps
+- Doze 白名单
+
+如果第一次误点拒绝，Magisk 的“超级用户”列表可能仍不会保留该应用；回到 App 点击“重新执行 Root 授权/权限修复”即可再次触发 `su`。
+
+> Android 的安全模型不允许普通 App 在没有第一次人工确认的情况下静默给自己授予 Root。若新机未连接电脑且没有预装 Magisk 辅助模块，第一次 Magisk 弹窗仍必须在手机上点“允许”。
+
+### 电脑端脚本授权
+
+手机允许 USB 调试后，也可以执行 root 授权脚本：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\root-helper\setup-root.ps1
@@ -187,15 +205,16 @@ adb shell dumpsys alarm | findstr /i truesolaralarm
 
 ### Magisk 开机补授权模块
 
-将 `root-helper/magisk-module` 目录内的文件按模块根目录打包成 zip，在 Magisk 中安装并重启。模块只做：
+将 `root-helper/magisk-module` 目录内的文件按模块根目录打包成 zip，在 Magisk 的“模块 → 从本地安装”中选择并重启。模块只做：
 
 - 开机等待系统启动完成；
 - 补通知权限；
 - 补精确闹钟 AppOps；
-- 补全屏 Intent AppOps；
+- Android 14+ 补全屏 Intent AppOps；
+- 允许后台运行；
 - 加入 Doze 白名单。
 
-它不计算太阳时，也不替代 App 内的 `AlarmManager`。
+它不计算太阳时，不替代 App 内的 `AlarmManager`，也不会让主 App 自动获得 `su` 权限；主 App 的 Root 授权仍由 Magisk 超级用户策略管理。
 
 ---
 
@@ -334,7 +353,14 @@ adb shell dumpsys alarm | findstr /i truesolaralarm
 
 ---
 
-## 9. Vector 说明
+## 9. Vector / Magisk 模块列表说明
+
+**安装普通 APK 后，它不会出现在 Vector 的模块列表，也不会出现在 Magisk 的“模块”列表。**
+
+- 本项目主程序是独立 Android App，不是 Xposed/LSPosed/Vector 模块，没有声明 Xposed 入口，因此不需要在 Vector 或 LSPosed 中勾选作用域。
+- Magisk 底部的“模块”页只显示通过 zip 刷入的 Magisk 模块；如需开机补授权，请单独打包并安装 `root-helper/magisk-module`。
+- Magisk 的“超级用户”页只有在 App 第一次执行 `su` 并触发授权请求后才会出现该 App。v1.1.0 已在 App 内加入主动请求按钮和首次启动引导。
+- 如果 Vector 本身是自动化工具而不是 Xposed 管理器，它也不是本闹钟的必需依赖；无需在 Vector 中给本 App 配置作用域。
 
 当前没有把 Vector 作为调度核心。原因是尚未在真机上确认它是自动化 App、Magisk 模块还是 Xposed/LSPosed 类框架，也不能确认它是否支持：
 

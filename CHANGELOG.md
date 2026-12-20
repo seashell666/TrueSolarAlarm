@@ -1,5 +1,20 @@
 # 更新日志
 
+## v1.1.0 — 2026-12-20
+
+### 新增
+
+- 首次启动在通知权限后主动引导 Root 授权。
+- 主界面新增“一键 Root 授权并修复权限”按钮，直接执行 `su` 并触发 Magisk 超级用户弹窗。
+- Root 脚本自动修复通知、精确闹钟、后台运行和 Doze 白名单；Android 14+ 才设置全屏 Intent AppOps。
+- Root 请求开始、成功、失败和输出均写入应用日志。
+- README 增加 Vector/Magisk 列表与作用域说明：普通 APK 不是 Xposed/Vector 模块，不需要配置作用域。
+
+### 说明
+
+- 第一次 Magisk 授权仍需人工在手机上点击允许；普通 App 不能绕过 Magisk 安全模型静默获取 Root。
+- Magisk“模块”页只显示单独刷入的 root helper zip；主 App 安装后不会作为模块出现。
+
 ## v1.0.1 — 2026-12-20
 
 ### 变更

@@ -16,6 +16,7 @@ import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.google.android.material.switchmaterial.SwitchMaterial
@@ -33,18 +34,24 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvCalc: TextView
     private lateinit var tvPermission: TextView
     private lateinit var tvLog: TextView
+    private lateinit var btnRoot: Button
+    private var rootRequesting = false
 
     private val notificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {
             refreshInfo()
+            window.decorView.postDelayed({ maybeAutoRequestRoot() }, 500L)
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        requestNotificationPermissionIfNeeded()
+        val notificationDialogRequested = requestNotificationPermissionIfNeeded()
         buildUi()
         loadToUi()
         refreshInfo()
+        if (!notificationDialogRequested) {
+            window.decorView.postDelayed({ maybeAutoRequestRoot() }, 700L)
+        }
     }
 
     override fun onResume() {
@@ -160,6 +167,10 @@ class MainActivity : AppCompatActivity() {
         // 测试与权限
         val actionCard = card()
         actionCard.addView(text("测试与保活", 16f, R.color.ink, true))
+        btnRoot = primaryButton("一键 Root 授权并修复权限（首次会弹 Magisk）") {
+            requestRootPermissions()
+        }
+        actionCard.addView(btnRoot)
         actionCard.addView(primaryButton("2 分钟后静默测试（不响铃）") {
             AlarmScheduler.scheduleTest(this, 120_000L, silent = true)
             Toast.makeText(this, "已安排 2 分钟后的静默测试", Toast.LENGTH_SHORT).show()
@@ -293,18 +304,99 @@ class MainActivity : AppCompatActivity() {
                     android.content.pm.PackageManager.PERMISSION_GRANTED
                 ) "已允许" else "未允许"
             )
+            append("\nRoot：")
+            append(
+                when {
+                    Prefs.isRootGranted(this@MainActivity) ->
+                        "Magisk 已授权，权限修复脚本已成功执行"
+                    Prefs.wasRootRequested(this@MainActivity) ->
+                        "未确认授权，可点上方按钮重新请求"
+                    else -> "尚未请求，首次启动时会主动弹出说明"
+                }
+            )
             append("\nMIUI 还需手动允许自启动、后台弹出界面、锁屏显示，并把电池策略设为无限制。")
         }
         tvLog.text = AlarmLog.readLast(this)
     }
 
-    private fun requestNotificationPermissionIfNeeded() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+    private fun requestNotificationPermissionIfNeeded(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
             android.content.pm.PackageManager.PERMISSION_GRANTED
         ) {
             notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            true
+        } else {
+            false
         }
+    }
+
+    private fun maybeAutoRequestRoot() {
+        if (isFinishing || isDestroyed) return
+        if (Prefs.wasRootRequested(this) || Prefs.isRootGranted(this)) return
+        Prefs.setRootRequested(this, true)
+
+        AlertDialog.Builder(this)
+            .setTitle("请求 Root 授权")
+            .setMessage(
+                "真太阳闹钟需要用 Root 自动完成通知、精确闹钟、全屏提醒和 Doze 白名单授权。\n\n" +
+                    "点击“立即请求”后，请在 Magisk 弹窗中选择允许；如果有“记住/永久授权”选项，请一并勾选。"
+            )
+            .setPositiveButton("立即请求") { _, _ -> requestRootPermissions() }
+            .setNegativeButton("稍后手动") { _, _ ->
+                AlarmLog.log(this, "ROOT_REQUEST_DEFERRED")
+            }
+            .setCancelable(false)
+            .show()
+    }
+
+    private fun requestRootPermissions() {
+        if (rootRequesting) return
+        rootRequesting = true
+        btnRoot.isEnabled = false
+        btnRoot.text = "正在请求 Root，请在 Magisk 弹窗中允许…"
+        AlarmLog.log(this, "ROOT_REQUEST_BEGIN")
+
+        Thread {
+            val result = RootGranter.grantEssentialPermissions(this)
+            runOnUiThread {
+                rootRequesting = false
+                btnRoot.isEnabled = true
+                btnRoot.text = "重新执行 Root 授权/权限修复"
+                Prefs.setRootGranted(this, result.rootGranted)
+
+                val outputTail = result.output.takeLast(3000)
+                AlarmLog.log(
+                    this,
+                    if (result.rootGranted) "ROOT_GRANT_SUCCESS" else "ROOT_GRANT_FAILED",
+                    mapOf(
+                        "exitCode" to result.exitCode,
+                        "suAvailable" to result.suAvailable,
+                        "output" to outputTail
+                    )
+                )
+                refreshInfo()
+
+                if (result.rootGranted) {
+                    Toast.makeText(
+                        this,
+                        "Root 授权成功，系统权限已尝试自动修复",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    val hint = if (!result.suAvailable) {
+                        "未检测到 su/Magisk。请确认新机已安装 Magisk，或用电脑端 root-helper 脚本授权。"
+                    } else {
+                        "Magisk 未允许本次 Root 请求，或部分授权命令执行失败。可重新点击按钮，并在 Magisk 中选择允许。"
+                    }
+                    AlertDialog.Builder(this)
+                        .setTitle("Root 授权未完成")
+                        .setMessage("$hint\n\n${result.output.takeLast(1200)}")
+                        .setPositiveButton("知道了", null)
+                        .show()
+                }
+            }
+        }.start()
     }
 
     private fun openExactAlarmSettings() {

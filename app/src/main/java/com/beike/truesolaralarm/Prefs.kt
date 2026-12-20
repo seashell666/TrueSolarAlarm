@@ -21,6 +21,8 @@ object Prefs {
         const val VOLUME = "volume"
         const val VIBRATE = "vibrate"
         const val RING_MINUTES = "ring_minutes"
+        const val ROOT_GRANTED = "root_granted"
+        const val ROOT_REQUESTED = "root_requested"
     }
 
     fun get(context: Context) =
@@ -51,5 +53,19 @@ object Prefs {
             .putBoolean(Key.VIBRATE, config.vibrate)
             .putInt(Key.RING_MINUTES, config.ringMinutes)
             .apply()
+    }
+
+    fun isRootGranted(context: Context): Boolean =
+        get(context).getBoolean(Key.ROOT_GRANTED, false)
+
+    fun setRootGranted(context: Context, granted: Boolean) {
+        get(context).edit().putBoolean(Key.ROOT_GRANTED, granted).apply()
+    }
+
+    fun wasRootRequested(context: Context): Boolean =
+        get(context).getBoolean(Key.ROOT_REQUESTED, false)
+
+    fun setRootRequested(context: Context, requested: Boolean) {
+        get(context).edit().putBoolean(Key.ROOT_REQUESTED, requested).apply()
     }
 }

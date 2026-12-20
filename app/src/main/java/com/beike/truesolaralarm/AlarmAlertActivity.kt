@@ -51,7 +51,7 @@ class AlarmAlertActivity : AppCompatActivity() {
         root.addView(icon)
 
         val title = TextView(this).apply {
-            text = "博罗真太阳时"
+            text = "真太阳时"
             setTextColor(ContextCompat.getColor(this@AlarmAlertActivity, R.color.ink2))
             textSize = 17f
             gravity = Gravity.CENTER

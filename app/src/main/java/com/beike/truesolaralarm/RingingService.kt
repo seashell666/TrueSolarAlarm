@@ -8,7 +8,6 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.MediaPlayer
-import android.media.RingtoneManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -41,14 +40,19 @@ class RingingService : Service() {
         startForegroundNotification(intent)
         if (!silentTest) {
             acquireWakeLock()
-            startSound()
             startVibration()
         }
+        // 静默测试把播放器增益设为 0：完整验证所选铃声能否解码启动，但确保不发声。
+        startSound(muted = silentTest)
         scheduleAutoStop()
         AlarmLog.log(
             this,
             "RINGING_SERVICE_START",
-            mapOf("silent" to silentTest, "autoStopMs" to if (silentTest) SILENT_TEST_AUTO_STOP_MS else null)
+            mapOf(
+                "silent" to silentTest,
+                "silentTestMutedPlayback" to silentTest,
+                "autoStopMs" to if (silentTest) SILENT_TEST_AUTO_STOP_MS else null
+            )
         )
         return START_STICKY
     }
@@ -75,7 +79,7 @@ class RingingService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val title = if (silentTest) "静默测试触发成功" else "博罗真太阳时 23:00"
+        val title = if (silentTest) "静默测试触发成功" else "真太阳时 23:00"
         val text = if (silentTest) {
             "这是不响铃、不震动的调度测试，将在数秒后自动关闭。"
         } else {
@@ -117,38 +121,68 @@ class RingingService : Service() {
         }
     }
 
-    private fun startSound() {
+    private fun startSound(muted: Boolean = false) {
         releasePlayer()
         val config = Prefs.load(this)
-        val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        val selected = AlarmRingtone.selectedUri(this)
+        val defaultUri = AlarmRingtone.defaultUri()
+        val candidates = buildList {
+            if (selected != null) add(selected)
+            if (defaultUri != null && defaultUri != selected) add(defaultUri)
+        }
+        if (candidates.isEmpty()) {
+            AlarmLog.log(this, "RINGTONE_START_FAILED", mapOf("error" to "no ringtone uri available"))
+            return
+        }
 
-        try {
-            player = MediaPlayer().apply {
-                setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ALARM)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                        .build()
-                )
-                setDataSource(this@RingingService, uri)
-                isLooping = true
-                val volume = config.volume.coerceIn(0.05f, 1f)
-                setVolume(volume, volume)
-                setOnErrorListener { _, what, extra ->
-                    AlarmLog.log(
-                        this@RingingService,
-                        "MEDIA_PLAYER_ERROR",
-                        mapOf("what" to what, "extra" to extra)
+        for ((index, uri) in candidates.withIndex()) {
+            try {
+                val mp = MediaPlayer().apply {
+                    setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ALARM)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
                     )
-                    false
+                    setDataSource(this@RingingService, uri)
+                    isLooping = true
+                    val volume = if (muted) 0f else config.volume.coerceIn(0.05f, 1f)
+                    setVolume(volume, volume)
+                    setOnErrorListener { _, what, extra ->
+                        AlarmLog.log(
+                            this@RingingService,
+                            "MEDIA_PLAYER_ERROR",
+                            mapOf("what" to what, "extra" to extra, "uri" to uri.toString())
+                        )
+                        false
+                    }
+                    prepare()
+                    start()
                 }
-                prepare()
-                start()
+                player = mp
+                AlarmLog.log(
+                    this,
+                    "RINGTONE_START",
+                    mapOf(
+                        "uri" to uri.toString(),
+                        "title" to AlarmRingtone.titleFor(this, uri),
+                        "fallback" to (index > 0),
+                        "muted" to muted
+                    )
+                )
+                return
+            } catch (t: Throwable) {
+                AlarmLog.log(
+                    this,
+                    "RINGTONE_START_FAILED",
+                    mapOf(
+                        "uri" to uri.toString(),
+                        "error" to t.message,
+                        "fallback" to (index > 0)
+                    )
+                )
+                releasePlayer()
             }
-        } catch (t: Throwable) {
-            AlarmLog.log(this, "RINGTONE_START_FAILED", mapOf("error" to t.message))
         }
     }
 

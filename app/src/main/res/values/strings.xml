@@ -2,5 +2,5 @@
 <resources>
     <string name="app_name">真太阳闹钟</string>
     <string name="channel_alarm">真太阳闹钟响铃</string>
-    <string name="channel_alarm_desc">博罗真太阳时 23:00 的全屏闹钟提醒</string>
+    <string name="channel_alarm_desc">真太阳时 23:00 的全屏闹钟提醒</string>
 </resources>

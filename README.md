@@ -6,7 +6,7 @@
 
 > 软件不绑定任何城市或地区。首次启动内置的坐标只是可修改的初始值，定位后可自动读取当前经纬度并重新计算。
 
-**当前版本：v1.4.1** · Android 8.0+ · Kotlin · 测试环境：小米 11 / Android 13 / MIUI 14
+**当前版本：v1.5.0** · Android 8.0+ · Kotlin · 测试环境：小米 11 / Android 13 / MIUI 14
 
 ---
 
@@ -33,8 +33,9 @@
 - **系统级精准闹钟**：使用 `AlarmManager.setAlarmClock()` 注册 `RTC_WAKEUP` 精确闹钟，并在触发后立即排下一天。
 - **即时读取定位**：通过 Vector 作用域读取小米指南针的最近经纬度并即时回填，不搜索卫星、不等待 GNSS 定位；没有指南针数据时回退系统最近位置。
 - **无桌面图标**：安装后不在桌面显示图标，入口位于 MIUI 系统时钟“闹钟”页右上角三点菜单的“真太阳时”，稳定排在“设置”上一行。
-- **完整闹钟体验**：响铃时循环播放闹钟铃声、震动、显示全屏闹钟提醒，支持音量比例、震动开关和自动停止时长。
-- **静默自检**：内置不发声的调度测试，验证 AlarmManager → 接收器 → 前台服务 → 自动停止的完整链路，适合开发和验收时使用。
+- **完整闹钟体验**：响铃时循环播放所选闹钟铃声、震动、显示全屏闹钟提醒，支持系统闹钟铃声选择、音量比例、震动开关和自动停止时长。
+- **后台静默配置权限**：启动或升级后自动在后台补齐通知、定位、精确闹钟、Doze 与保活配置，只写日志，不再占用主页入口或弹出应用内配置框。
+- **静默自检**：内置不发声的调度测试，验证 AlarmManager → 接收器 → 前台服务 → 自动停止的完整链路，并以 0 增益验证所选铃声可解码启动，适合开发和验收时使用。
 - **重启恢复**：Android 开机、应用更新、时间/时区变化后自动重排；MIUI 拦截第三方开机广播时，由 Magisk `service.d` 脚本显式唤起接收器完成重排。
 - **一次 Root，长期生效**：首次 Magisk 授权后永久记住该应用 UID；应用升级若被系统重置运行时权限，启动时静默补回，不反复弹授权框。
 
@@ -95,13 +96,13 @@ EoT = \text{真太阳时} - \text{平太阳时}
 从 [Releases](../../releases) 下载最新版 APK，例如：
 
 ```text
-TrueSolarAlarm-v1.4.1-debug.apk
+TrueSolarAlarm-v1.5.0-debug.apk
 ```
 
 使用 ADB 安装：
 
 ```powershell
-adb install -r TrueSolarAlarm-v1.4.1-debug.apk
+adb install -r TrueSolarAlarm-v1.5.0-debug.apk
 ```
 
 ### 配置 Vector
@@ -133,7 +134,7 @@ adb shell su -c "/data/adb/lspd/cli scope get com.beike.truesolaralarm"
 如果需要在开机后自动补授权限、配置 Vector 作用域和重排闹钟，可在 Magisk 中刷入：
 
 ```text
-TrueSolarAlarm-root-helper-v1.4.1.zip
+TrueSolarAlarm-root-helper-v1.5.0.zip
 ```
 
 也可以在电脑上运行：
@@ -173,7 +174,7 @@ powershell -ExecutionPolicy Bypass -File .\root-helper\setup-root.ps1
 - 今天真太阳时 23:00 对应的北京时间；
 - 经度修正、EoT 和完整的时间推导；
 - 每日闹钟开关与当前状态；
-- “响铃与位置”“权限与保活”“静默测试与日志”三个入口；
+- “响铃与位置”“闹钟铃声”“静默测试与日志”三个入口；
 - 当前坐标与计算说明。
 
 ### 响铃与位置
@@ -181,23 +182,33 @@ powershell -ExecutionPolicy Bypass -File .\root-helper\setup-root.ps1
 点击“响铃与位置”可以修改：
 
 - 经度、纬度；
+- 闹钟铃声（也可直接点击主页“闹钟铃声”入口）；
 - 闹钟音量比例；
 - 响铃时是否震动；
 - 自动停止时长（0 表示持续响铃，直到手动停止）。
 
-点击“获取当前精确位置”会即时读取小米指南针最近保存的经纬度；如果没有指南针数据，则读取系统最近一次 `gps/network/fused/passive` 位置。读取成功后自动保存并重新计算当天闹钟。
+点击“获取当前精确位置”会即时读取小米指南针最近保存的经纬度；如果没有指南针数据，则读取系统最近一次 `gps/network/fused/passive` 位置。读取成功后自动保存并重新计算当天闹钟，同时在弹窗中显示：
+
+- 最近一次从指南针读取的完整经纬度、精度和时间；
+- 本次实际使用的定位来源（`miui_compass` 或系统最近位置）与重算后的北京时间触发点。
 
 若两者都没有数据，应用会打开系统小米指南针，停留获取位置后返回应用即可自动填入。
+
+### 闹钟铃声
+
+主页“闹钟铃声”入口与“响铃与位置”弹窗中的“闹钟铃声”行指向同一份设置。点击后会列出系统 `TYPE_ALARM` 闹钟铃声库中的可用铃声（例如 Sunrise、Breeze、AlarmClock 等），首项为“系统默认闹钟铃声”。
+
+选择并确定后保存铃声 URI 与标题；到点响铃时优先播放所选铃声，打不开时自动回退系统默认闹钟铃声，并在日志中记录 `RINGTONE_SELECTED`、`RINGTONE_START` 或 `RINGTONE_START_FAILED`。
 
 ### 静默测试与日志
 
 点击“静默测试与日志”可以选择：
 
 - **2 分钟后**：安排一次 2 分钟后的静默测试，验证完整的 AlarmManager → Receiver → 前台服务链路；
-- **立即自检**：立即启动前台服务并验证通知，不经过闹钟调度；
-- **日志**：查看应用内最近触发记录。
+- **立即自检**：立即启动前台服务并验证通知，同时以 0 增益验证所选铃声可解码启动（静音，不经过闹钟调度）；
+- **日志**：查看应用内最近触发记录，包括后台权限配置日志。
 
-静默测试不会播放铃声、不会震动、不会弹全屏页，服务约 8 秒后自动停止。日志文件位置：
+静默测试不会播放铃声、不会震动、不会弹全屏页，服务约 8 秒后自动停止；日志会记录 `RINGTONE_START ... muted=true` 以证明所选铃声确实被使用且全程静音。日志文件位置：
 
 ```text
 /storage/emulated/0/Android/data/com.beike.truesolaralarm/files/true_solar_alarm.log
@@ -221,10 +232,13 @@ v1.4.1 起，应用不再执行 GNSS 搜星流程，也不会在点击定位时�
 
 ### 指南针 hook 原理
 
-- 指南针模块挂接小米指南针 `13.2.4.1` 的 `CompassDataManager.updateLocation(Location)`；
-- 每次指南针更新位置时，通过显式广播发送给 `com.beike.truesolaralarm`；
+- 指南针模块挂接小米指南针 `13.2.4.1` 的 `CompassDataManager.updateLocation(Location)`，直接读取传入的 `Location` 经纬度；
+- 每次指南针更新位置时，通过显式广播发送给 `com.beike.truesolaralarm`，日志记录 `COMPASS_LOCATION_RECEIVED latitude=... longitude=... accuracyM=...`；
 - 应用内的 `CompassLocationReceiver` 将经纬度、精度、时间保存到私有偏好；
+- 点击“获取当前精确位置”时会优先使用这份 `miui_compass` 数据，日志记录 `LOCATION_READ_SUCCESS ... provider=miui_compass`；
 - 若“响铃与位置”弹窗当前打开，会即时回填并重算闹钟。
+
+> MIUI 指南针界面按整角秒截断显示，应用保存并显示 6 位小数。例如指南针显示北纬 `23°8'32"`、东经 `114°7'12"`，对应应用中的约 `23.142274°`、`114.120206°`；因此界面看起来“少了几位”是截断显示造成的，不是坐标不一致。真太阳时计算只使用经度。
 
 如果未来系统指南针大版本修改了 `updateLocation(Location)` 入口，需要重新对照适配。
 
@@ -232,9 +246,13 @@ v1.4.1 起，应用不再执行 GNSS 搜星流程，也不会在点击定位时�
 
 ## 权限、Root 与保活
 
-### 首次授权
+### 后台自动配置
 
-首次启动时，应用会在需要时执行 `su` 并显示“正在请求 Root，请在 Magisk 弹窗中允许…”。这是整个流程中唯一需要人工确认的 Magisk 授权框。选择允许后，Magisk 会永久记住该 UID。
+从 v1.5.0 起，应用不再提供单独的“权限与保活”主页入口或应用内 Root 进度框。打开应用时，如果检测到 Root 未授权、版本升级或通知/定位/精确闹钟权限缺失，会在后台自动执行一次配置，并把过程写入“静默测试与日志 → 日志”。
+
+- 首次在新 Magisk 环境授权时，只需在 Magisk 系统弹窗中点一次“允许”；Magisk 会永久记住该 UID。
+- 配置成功后记录 `ROOT_REQUEST_BEGIN` 与 `ROOT_GRANT_SUCCESS`；失败只写 `ROOT_GRANT_FAILED` 日志，不打断界面操作。
+- 权限已齐且版本未变化时不会重复调用 `su`，只在每次回到应用时重排下一次闹钟。
 
 授权成功后，应用会自动配置：
 
@@ -245,7 +263,7 @@ v1.4.1 起，应用不再执行 GNSS 搜星流程，也不会在点击定位时�
 - `/data/adb/service.d/true_solar_alarm_boot.sh` 开机重排脚本；
 - Vector 模块启用与 `com.android.deskclock`、`com.miui.compass` 双作用域。
 
-应用升级安装后，如果 MIUI 重置了运行时权限，只要 `root_granted=true` 且版本号变化，启动时会在后台静默重跑 Root 配置，不弹对话框。
+应用升级安装后，如果 MIUI 重置了运行时权限，只要 `root_granted=true` 且版本号变化，启动时会在后台静默重跑 Root 配置，不弹对话框；运行结果同样进入日志。
 
 ### 开机重排
 
@@ -268,7 +286,10 @@ MIUI 可能拦截第三方应用的 `BOOT_COMPLETED`。`/data/adb/service.d/true
 | `SCHEDULE_NEXT` | 计算并注册下一次闹钟 |
 | `LOCATION_READ_BEGIN` / `LOCATION_READ_SUCCESS` | 开始/完成读取最近位置 |
 | `COMPASS_LOCATION_RECEIVED` / `COMPASS_LOCATION_APPLIED` | 收到并应用指南针定位 |
-| `ROOT_REQUEST_BEGIN` / `ROOT_GRANT_SUCCESS` | Root 配置开始/成功 |
+| `ROOT_REQUEST_BEGIN` / `ROOT_GRANT_SUCCESS` | 后台权限配置开始/成功 |
+| `ROOT_GRANT_FAILED` | 后台权限配置失败（仅写日志，不影响界面操作） |
+| `RINGTONE_LIST_OPENED` / `RINGTONE_SELECTED` | 打开系统闹钟铃声列表/保存所选铃声 |
+| `RINGTONE_START` / `RINGTONE_START_FAILED` | 所选铃声启动（或静默 0 增益验证）/失败回退 |
 | `BOOT_OR_UPDATE` | 收到开机或应用更新广播 |
 | `TEST_ALARM_FIRED` | 静默测试触发 |
 | `RINGING_SERVICE_START` / `SILENT_TEST_STOPPED` | 响铃服务启动/静默测试停止 |
@@ -293,7 +314,8 @@ MIUI 可能拦截第三方应用的 `BOOT_COMPLETED`。`/data/adb/service.d/true
 ```text
 SCHEDULE_TEST ... silent=true
 TEST_ALARM_FIRED ... silent=true
-RINGING_SERVICE_START silent=true autoStopMs=8000
+RINGTONE_START uri=... title=... fallback=false muted=true
+RINGING_SERVICE_START silent=true silentTestMutedPlayback=true autoStopMs=8000
 SILENT_TEST_STOPPED
 ```
 
@@ -303,7 +325,7 @@ SILENT_TEST_STOPPED
 adb shell su -c "am broadcast -a com.beike.truesolaralarm.TEST_FIRE -n com.beike.truesolaralarm/.AlarmReceiver"
 ```
 
-测试 Action 默认按静默处理，不会外放响铃或震动。
+测试 Action 默认按静默处理，不会外放响铃或震动；所选铃声以 0 增益启动，仅用于验证解码与播放器链路。
 
 ### Doze 验收
 
@@ -397,6 +419,7 @@ TrueSolarAlarm/
 │       │   ├── AlarmScheduler.kt          # AlarmManager 排程
 │       │   ├── AlarmReceiver.kt           # 闹钟广播接收
 │       │   ├── RingingService.kt          # 响铃前台服务与通知
+│       │   ├── AlarmRingtone.kt           # 系统闹钟铃声列表与所选铃声解析
 │       │   ├── AlarmAlertActivity.kt      # 全屏闹钟页
 │       │   ├── BootReceiver.kt            # 开机/更新自动重排
 │       │   ├── GpsLocator.kt              # 指南针/最近位置读取
@@ -422,29 +445,32 @@ TrueSolarAlarm/
 
 | 现象 | 可能原因 | 处理方式 |
 |---|---|---|
-| 桌面找不到应用图标 | v1.4.1 已移除桌面 `MAIN/LAUNCHER` 入口 | 从系统时钟“闹钟”页三点菜单进入“真太阳时” |
+| 桌面找不到应用图标 | v1.4.1 起已移除桌面 `MAIN/LAUNCHER` 入口 | 从系统时钟“闹钟”页三点菜单进入“真太阳时” |
 | 时钟三点菜单没有“真太阳时” | Vector 模块未启用、作用域缺失或时钟进程未重启 | 确认作用域包含 `com.android.deskclock`、`com.miui.compass`，强制停止时钟或重启手机 |
-| 获取位置后显示 `last:network` 而非 `miui_compass` | 小米指南针尚未刷新过位置 | 打开系统指南针等待经纬度出现，返回应用再点击获取 |
-| 点击定位时仍担心弹 Root 框 | 该路径已移除 Root 请求 | v1.4.1 定位只读指南针/系统最近位置，不再触发 `su` |
-| 升级安装后权限消失 | MIUI 在 `adb install -r` 后重置运行时权限 | 应用启动时会自动静默重跑 Root 配置；也可执行 `root-helper/setup-root.ps1` |
+| 指南针界面坐标与应用小数看起来对不上 | MIUI 指南针按整角秒截断显示，应用保存 6 位小数并显示来源与读取时间 | 打开“响铃与位置”查看“上次读取小米指南针”一行，或看日志 `COMPASS_LOCATION_RECEIVED` 与 `LOCATION_READ_SUCCESS ... provider=miui_compass` |
+| 主页找不到“权限与保活” | v1.5.0 起权限配置完全在后台自动执行，结果只写日志 | 打开“静默测试与日志 → 日志”查看 `ROOT_REQUEST_BEGIN` / `ROOT_GRANT_SUCCESS` |
+| 找不到铃声/音乐选择 | 铃声入口为主页“闹钟铃声”，也位于“响铃与位置”弹窗中 | 点击后从系统 `TYPE_ALARM` 铃声库选择，确定即保存 |
+| 获取位置后显示 `last:network` 而非 `miui_compass` | 小米指南针尚未刷新过位置 | 打开系统指南针等经纬度出现，返回应用再点击获取；弹窗会显示最近一次指南针广播的时间和精度 |
+| 点击定位时仍担心弹 Root 框 | 该路径已移除 Root 请求 | v1.4.1 起定位只读指南针/系统最近位置，不再触发 `su` |
+| 升级安装后权限消失 | MIUI 在 `adb install -r` 后重置运行时权限 | 应用启动时会自动后台静默重跑 Root 配置并把结果写入日志；也可执行 `root-helper/setup-root.ps1` |
 | 重启后没有自动重排 | `service.d` 脚本未写入或未生效 | 检查 `/data/adb/service.d/true_solar_alarm_boot.sh` 是否存在且为 755，查看日志 `BOOT_OR_UPDATE` |
-| 到点没有响铃 | 精确闹钟权限、后台限制、Doze 或 MIUI 自启动被限制 | 确认 `SCHEDULE_EXACT_ALARM allow`、Doze 白名单、电池无限制，并查看日志 `ALARM_FIRED` |
+| 到点没有响铃 | 精确闹钟权限、后台限制、Doze 或 MIUI 自启动被限制，或所选铃声不可读 | 确认 `SCHEDULE_EXACT_ALARM allow`、Doze 白名单、电池无限制；查看日志 `RINGTONE_START` / `RINGTONE_START_FAILED` 与 `ALARM_FIRED` |
 | 触发时间与预期不同 | 坐标错误、系统日期/时间错误或误改了时区 | 在“响铃与位置”确认经纬度，检查主页时间推导，确认系统日期时间正确 |
-| 指南针 hook 无日志 | 小米指南针版本更新导致方法变化 | 用 `adb logcat | grep TrueSolarCompass` 排查，必要时对照新版本的 `CompassDataManager.updateLocation(Location)` 适配 |
+| 指南针 hook 没有收到新广播 | 小米指南针版本更新导致方法变化，或 Vector 作用域未包含指南针 | 查看应用日志是否有新的 `COMPASS_LOCATION_RECEIVED`，并确认作用域与 `CompassDataManager.updateLocation(Location)` 适配 |
 
 ---
 
 ## 更新日志与发布
 
 - [CHANGELOG.md](CHANGELOG.md)
+- [v1.5.0 发布说明](docs/RELEASE-v1.5.0.md)
 - [v1.4.1 发布说明](docs/RELEASE-v1.4.1.md)
 - [Releases](../../releases)
 
 当前版本的关键变化：
 
-- 隐藏桌面图标，入口移至系统时钟三点菜单；
-- Vector 双作用域：时钟菜单 + 指南针经纬度；
-- 即时读取指南针最近位置，取消 GNSS 搜星等待；
-- 定位不再触发 Root 弹窗；
-- Root 权限永久保留，升级后静默补授；
-- `service.d` 开机自动重排，适配 MIUI 拦截开机广播的场景。
+- 新增系统闹钟铃声选择：从 `TYPE_ALARM` 铃声库选择并保存，响铃时优先播放所选铃声，失败回退系统默认；
+- 主页“权限与保活”入口替换为“闹钟铃声”，权限配置完全在后台自动执行并写入日志；
+- “响铃与位置”新增铃声选择行，并展示最近一次指南针经纬度、精度、读取时间与 `miui_compass` 来源；
+- 静默自检以 0 增益验证所选铃声可解码启动，全程无声；
+- 清理应用内写死的地区文案，界面改为通用的“真太阳时 · 精准闹钟”。

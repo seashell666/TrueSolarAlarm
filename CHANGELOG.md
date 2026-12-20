@@ -1,5 +1,32 @@
 # 更新日志
 
+## v1.5.0 — 2026-12-20
+
+### 系统闹钟铃声与界面调整
+
+- 新增 `AlarmRingtone`：直接读取系统 `RingtoneManager.TYPE_ALARM` 闹钟铃声库，在应用内列出“系统默认闹钟铃声 + 系统已有闹钟铃声”供单选；不依赖在 MIUI 上会弹出文件管理器等应用的 `ACTION_RINGTONE_PICKER`。
+- 主页中间“权限与保活”入口替换为“闹钟铃声”，显示当前所选铃声名称；“响铃与位置”弹窗内同步新增“闹钟铃声”选择行。
+- 选中铃声保存 URI 与标题；`RingingService` 优先播放所选铃声，打不开时自动回退系统默认铃声，并记录 `RINGTONE_SELECTED`、`RINGTONE_START`、`RINGTONE_START_FAILED`。
+- 静默测试改为以 0 增益启动所选铃声的播放器，验证解码与播放器链路但全程不发声，日志记录 `RINGTONE_START ... muted=true`。
+
+### 权限与日志
+
+- 移除“权限与保活”弹窗及全部备用系统页入口；打开应用时自动检测 Root、通知、定位、精确闹钟权限与版本变化，后台静默执行 `RootGranter.grantEssentialPermissions`，不再弹应用内进度框或结果框，失败也只写日志。
+- 权限自动配置与静默测试日志统一进入“静默测试与日志 → 日志”。
+- 清理应用内“博罗”地区硬编码文案：主页顶部改为“真太阳时 · 精准闹钟”，通知标题与全屏页改为通用“真太阳时 23:00”，渠道描述同步更新。
+
+### 指南针参数可核验性
+
+- “响铃与位置”弹窗展示最近一次小米指南针广播的完整经纬度、精度与读取时间，并在读取后显示实际来源（`miui_compass`）与重算后的北京时间。
+- 实机复验：在小米指南针界面显示北纬 `23°8'32"`、东经 `114°7'12"` 时，指南针 hook 广播 `COMPASS_LOCATION_RECEIVED latitude=23.142274 longitude=114.120206 accuracyM=30.0`；点击“获取当前精确位置”日志出现 `LOCATION_READ_SUCCESS ... provider=miui_compass`，界面回填 `114.120206 / 23.142274` 并重算 `2026-12-20 23:21:10.216 +08:00`。
+
+### 真机验证（32ae2fcf）
+
+- `testDebugUnitTest` 与 `assembleDebug` 通过，产物 `TrueSolarAlarm-v1.5.0-debug.apk`（versionCode 9）。
+- 铃声列表实机显示 11 项（系统默认 + AlarmClock、Beep、Breeze、Chimes、Daydream、Dewdrops、Fireflies、gx、Morning、Sunrise 等），选择 Sunrise 保存成功；静默自检日志 `RINGTONE_START uri=content://media/internal/audio/media/13?title=Sunrise&canonical=1 title=Sunrise fallback=false muted=true`。
+- 升级后首次启动后台自动执行 `ROOT_REQUEST_BEGIN` / `ROOT_GRANT_SUCCESS` 并补回权限；再次强制停止重启无重复 Root 请求。
+- 闹钟排程确认：`RTC_WAKEUP` 精确闹钟 `com.beike.truesolaralarm.FIRE` 定于 `2026-12-20 23:21:10.216 +08:00`，`exactAllowReason=policy_permission`。
+
 ## v1.4.1 — 2026-12-20
 
 ### 系统时钟入口与隐藏桌面图标

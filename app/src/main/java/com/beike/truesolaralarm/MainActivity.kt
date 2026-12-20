@@ -1,15 +1,12 @@
 package com.beike.truesolaralarm
 
 import android.content.BroadcastReceiver
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.ColorStateList
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
@@ -24,7 +21,9 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.google.android.material.switchmaterial.SwitchMaterial
+import java.text.SimpleDateFormat
 import java.time.format.DateTimeFormatter
+import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -37,13 +36,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var heroExact: TextView
     private lateinit var correctionText: TextView
     private lateinit var ringSummary: TextView
-    private lateinit var permissionSummary: TextView
+    private lateinit var ringtoneSummary: TextView
     private lateinit var coordinateBadge: TextView
     private lateinit var footerText: TextView
 
     private var suppressSwitch = true
     private var rootRequesting = false
-    private var rootProgressDialog: AlertDialog? = null
+    private var ringtoneDialogValue: TextView? = null
 
     private val dateFormatter = DateTimeFormatter.ofPattern("M月d日 EEEE", Locale.CHINA)
     private val hourMinuteFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.CHINA)
@@ -196,7 +195,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(22f), dp(24f), dp(22f), dp(28f))
         }
 
-        root.addView(text("博罗县 · 真太阳时", 11.5f, R.color.ink3, true).apply {
+        root.addView(text("真太阳时 · 精准闹钟", 11.5f, R.color.ink3, true).apply {
             letterSpacing = 0.08f
         })
         root.addView(text("23:00 闹钟", 30f, R.color.ink, true).apply {
@@ -336,10 +335,10 @@ class MainActivity : AppCompatActivity() {
         )
         settings.addView(divider(18f))
 
-        permissionSummary = text("", 12f, R.color.ink3)
+        ringtoneSummary = text("", 12f, R.color.ink3)
         settings.addView(
-            settingsRow("权限与保活", permissionSummary, R.drawable.ic_row_shield) {
-                openPermissionSheet()
+            settingsRow("闹钟铃声", ringtoneSummary, R.drawable.ic_row_music) {
+                pickRingtone()
             }
         )
         settings.addView(divider(18f))
@@ -461,21 +460,7 @@ class MainActivity : AppCompatActivity() {
             append(if (cfg.ringMinutes == 0) "持续响铃" else "${cfg.ringMinutes} 分钟自停")
         }
 
-        val notificationGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
-            android.content.pm.PackageManager.PERMISSION_GRANTED
-        val exactAllowed = AlarmScheduler.canScheduleExactAlarms(this)
-        val rootGranted = Prefs.isRootGranted(this)
-
-        permissionSummary.text = when {
-            rootGranted && exactAllowed && notificationGranted ->
-                "Root、定位、通知、精确闹钟与 MIUI 后台 Op 已自动配置"
-            else -> buildList {
-                if (!rootGranted) add("Root")
-                if (!exactAllowed) add("精确闹钟")
-                if (!notificationGranted) add("通知")
-            }.joinToString("、", "待处理：", "；可在权限页重新执行 Root 一键配置")
-        }
+        ringtoneSummary.text = AlarmRingtone.displayName(this, cfg)
     }
 
     private fun onEnabledChanged(enabled: Boolean) {
@@ -536,11 +521,21 @@ class MainActivity : AppCompatActivity() {
             trackTintList = switchTrackColors()
         }
 
-        val locationStatus = text(
-            "直接读取小米指南针/系统最近位置，不搜索卫星、无需等待。",
-            11.5f,
-            R.color.ink3
-        ).apply { setLineSpacing(dp(3f).toFloat(), 1.2f) }
+        val savedFix = Prefs.loadCompassFix(this)
+        val initialLocationStatus = if (savedFix != null) {
+            val accuracy = if (savedFix.accuracyMeters >= 0f) {
+                "±${savedFix.accuracyMeters.roundToInt()}m"
+            } else "精度未知"
+            val savedAt = SimpleDateFormat("HH:mm:ss", Locale.CHINA).format(Date(savedFix.timeMillis))
+            "上次读取小米指南针：${String.format(Locale.US, "%.6f", savedFix.latitude)}, " +
+                "${String.format(Locale.US, "%.6f", savedFix.longitude)}" +
+                "（$accuracy，$savedAt）。\n点击下方按钮可重新读取并重算。"
+        } else {
+            "直接读取小米指南针/系统最近位置，不搜索卫星、无需等待。"
+        }
+        val locationStatus = text(initialLocationStatus, 11.5f, R.color.ink3).apply {
+            setLineSpacing(dp(3f).toFloat(), 1.2f)
+        }
 
         val locateButton = primaryButton("获取当前精确位置").apply {
             textSize = 15f
@@ -677,6 +672,14 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, dp(9f), 0, 0)
         })
         container.addView(locateButton)
+
+        val ringtoneValue = text(AlarmRingtone.displayName(this, cfg), 14f, R.color.ink).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        container.addView(formLabel("闹钟铃声"))
+        container.addView(ringtonePickerRow(ringtoneValue) { pickRingtone(ringtoneValue) })
+
         container.addView(formLabel("音量"))
         container.addView(volumeSeek)
         container.addView(volumeValue)
@@ -691,6 +694,7 @@ class MainActivity : AppCompatActivity() {
             .setNegativeButton("取消", null)
             .create()
         dialog.setOnDismissListener {
+            ringtoneDialogValue = null
             if (compassReceiverRegistered) {
                 runCatching { unregisterReceiver(compassReceiver) }
                 compassReceiverRegistered = false
@@ -745,69 +749,87 @@ class MainActivity : AppCompatActivity() {
         intArrayOf(0x55D2505C, 0x222B2338)
     )
 
-    private fun openPermissionSheet() {
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(22f), dp(8f), dp(22f), 0)
-        }
-
-        container.addView(text(
-            "Root 脚本会批量配置通知、定位、精确闹钟、后台运行、Doze 白名单，以及可写的 MIUI 锁屏显示/后台弹出 Op。MIUI 自启动由安全中心控制，若重启后仍被拦截，需用下方备用页确认一次。",
-            12f,
-            R.color.ink2
-        ).apply { setLineSpacing(dp(3f).toFloat(), 1.25f) })
-
-        val rootButton = primaryButton(
-            if (Prefs.isRootGranted(this)) "重新执行 Root 一键配置" else "请求 Root 并一键配置"
-        ) {
-            requestRootPermissions()
-        }
-        rootButton.layoutParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = dp(16f) }
-        container.addView(rootButton)
-
-        container.addView(permissionAction("精确闹钟系统页（备用）") { openExactAlarmSettings() })
-        container.addView(permissionAction("电池优化系统页（备用）") { openBatteryOptimization() })
-        container.addView(permissionAction("MIUI 权限页（仅 Root 失败时备用）") { openMiuiAutoStart() })
-        container.addView(permissionAction("应用详情（备用）") { openAppDetails() })
-
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("权限与保活")
-            .setView(container)
-            .setPositiveButton("完成", null)
-            .create()
-        dialog.show()
-        fillSingleDialogButton(dialog)
-    }
-
-    private fun permissionAction(label: String, onClick: () -> Unit): View {
+    private fun ringtonePickerRow(valueView: TextView, onClick: () -> Unit): View {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(58f)
-            setPadding(dp(4f), dp(14f), dp(4f), dp(14f))
+            minimumHeight = dp(54f)
+            setPadding(dp(15f), dp(10f), dp(12f), dp(10f))
+            background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_soft_purple)
             isClickable = true
             setOnClickListener { onClick() }
-            val outValue = android.util.TypedValue()
-            theme.resolveAttribute(android.R.attr.selectableItemBackground, outValue, true)
-            setBackgroundResource(outValue.resourceId)
         }
-        row.addView(text(label, 15f, R.color.ink).apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        })
+        valueView.layoutParams = LinearLayout.LayoutParams(
+            0,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            1f
+        )
+        row.addView(valueView)
         row.addView(ImageView(this).apply {
             setImageResource(R.drawable.ic_chevron_right)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             layoutParams = LinearLayout.LayoutParams(dp(22f), dp(22f))
         })
         return row
     }
 
+    private fun pickRingtone(dialogValue: TextView? = null) {
+        ringtoneDialogValue = dialogValue
+        val cfg = Prefs.load(this)
+        val loaded = AlarmRingtone.choices(this).toMutableList()
+        val currentRaw = cfg.ringtoneUri?.takeIf { it.isNotBlank() }
+        var checked = if (currentRaw == null) {
+            0
+        } else {
+            loaded.indexOfFirst { it.uri?.toString() == currentRaw }
+        }
+        if (currentRaw != null && checked < 0) {
+            loaded.add(
+                AlarmRingtone.RingtoneChoice(
+                    android.net.Uri.parse(currentRaw),
+                    AlarmRingtone.displayName(this, cfg)
+                )
+            )
+            checked = loaded.lastIndex
+        }
+        if (checked < 0) checked = 0
+        val labels = loaded.map { it.title }.toTypedArray()
+        var selectedIndex = checked
+        AlertDialog.Builder(this)
+            .setTitle("闹钟铃声")
+            .setSingleChoiceItems(labels, checked) { _, which -> selectedIndex = which }
+            .setNegativeButton("取消") { _, _ -> ringtoneDialogValue = null }
+            .setPositiveButton("确定") { _, _ ->
+                val choice = loaded.getOrNull(selectedIndex) ?: return@setPositiveButton
+                val updated = Prefs.load(this).copy(
+                    ringtoneUri = choice.uri?.toString(),
+                    ringtoneTitle = if (choice.uri == null) null else choice.title
+                )
+                Prefs.save(this, updated)
+                val display = AlarmRingtone.displayName(this, updated)
+                ringtoneSummary.text = display
+                ringtoneDialogValue?.text = display
+                ringtoneDialogValue = null
+                AlarmLog.log(
+                    this,
+                    "RINGTONE_SELECTED",
+                    mapOf(
+                        "uri" to (choice.uri?.toString() ?: "default"),
+                        "title" to display
+                    )
+                )
+                Toast.makeText(this, "闹钟铃声已设为：$display", Toast.LENGTH_SHORT).show()
+                refreshInfo()
+            }
+            .setOnCancelListener { ringtoneDialogValue = null }
+            .show()
+        AlarmLog.log(this, "RINGTONE_LIST_OPENED", mapOf("count" to loaded.size))
+    }
+
     private fun openDiagnosticsSheet() {
         val dialog = AlertDialog.Builder(this)
             .setTitle("静默测试与日志")
-            .setMessage("“2 分钟后”会验证 AlarmManager → 接收器 → 前台服务完整链路；“立即自检”只验证服务和通知，不会响铃或震动。")
+            .setMessage("“2 分钟后”会验证 AlarmManager → 接收器 → 前台服务完整链路；“立即自检”只验证服务、通知和所选铃声的可解码性（全程静音，不会响铃或震动）。")
             .setPositiveButton("2 分钟后") { _, _ ->
                 AlarmScheduler.scheduleTest(this, 120_000L, silent = true)
                 AlarmLog.log(this, "USER_CLICK_SILENT_TEST_2MIN")
@@ -856,48 +878,31 @@ class MainActivity : AppCompatActivity() {
 
     private fun maybeAutoRequestRoot() {
         if (isFinishing || isDestroyed) return
-        if (Prefs.isRootGranted(this)) {
-            // 升级安装可能重置运行时权限；Magisk 已永久记住本 UID，这里静默补授一次，不弹任何框。
-            if (Prefs.lastGrantVersion(this) != currentVersionCode()) {
-                requestRootPermissions(
-                    showResultDialog = false,
-                    showProgressDialog = false,
-                    showSuccessToast = false
-                )
-            }
-            return
-        }
-        if (Prefs.wasRootRequested(this)) return
-        // 不额外弹应用内说明框；唯一需要人工处理的是 Magisk 自身的授权弹窗。
-        // 只有 Root 成功后才标记完成；若 Magisk 拒绝或超时，下次启动继续请求。
-        requestRootPermissions(showResultDialog = false) { granted ->
-            if (granted) Prefs.setRootRequested(this, true)
-        }
+        val versionChanged = Prefs.lastGrantVersion(this) != currentVersionCode()
+        val notificationGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        val locationGranted = checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED ||
+            checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        val exactAllowed = AlarmScheduler.canScheduleExactAlarms(this)
+        val needsRepair = !Prefs.isRootGranted(this) || versionChanged ||
+            !notificationGranted || !locationGranted || !exactAllowed
+        if (!needsRepair) return
+        // 权限配置完全在后台执行，只写日志，不占用主界面按钮，也不弹应用内对话框。
+        requestRootPermissions()
     }
 
-    private fun requestRootPermissions(
-        showResultDialog: Boolean = true,
-        showProgressDialog: Boolean = true,
-        showSuccessToast: Boolean = true,
-        onFinished: ((Boolean) -> Unit)? = null
-    ) {
+    private fun requestRootPermissions(onFinished: ((Boolean) -> Unit)? = null) {
         if (rootRequesting) return
         rootRequesting = true
-        rootProgressDialog?.dismiss()
-        if (showProgressDialog) {
-            rootProgressDialog = AlertDialog.Builder(this)
-                .setMessage("正在请求 Root，请在 Magisk 弹窗中允许…")
-                .setCancelable(false)
-                .show()
-        }
         AlarmLog.log(this, "ROOT_REQUEST_BEGIN")
 
         Thread {
             val result = RootGranter.grantEssentialPermissions(this)
             runOnUiThread {
                 rootRequesting = false
-                rootProgressDialog?.dismiss()
-                rootProgressDialog = null
                 Prefs.setRootGranted(this, result.rootGranted)
 
                 val outputTail = result.output.takeLast(3000)
@@ -910,92 +915,16 @@ class MainActivity : AppCompatActivity() {
                         "output" to outputTail
                     )
                 )
-                refreshInfo()
-
                 if (result.rootGranted) {
                     Prefs.setLastGrantVersion(this, currentVersionCode())
-                    if (showSuccessToast) {
-                        Toast.makeText(this, "Root 权限配置完成", Toast.LENGTH_SHORT).show()
+                    Prefs.setRootRequested(this, true)
+                    if (Prefs.load(this).enabled) {
+                        runCatching { AlarmScheduler.scheduleNext(this, "permission_repair") }
                     }
-                } else if (showResultDialog) {
-                    val hint = if (!result.suAvailable) {
-                        "未检测到 su/Magisk。请确认新机已安装 Magisk，或用电脑端 root-helper 脚本授权。"
-                    } else {
-                        "Magisk 未允许本次 Root 请求，或部分授权命令执行失败。可重新请求并在 Magisk 中选择允许。"
-                    }
-                    val dialog = AlertDialog.Builder(this)
-                        .setTitle("Root 授权未完成")
-                        .setMessage("$hint\n\n${result.output.takeLast(1200)}")
-                        .setPositiveButton("知道了", null)
-                        .create()
-                    dialog.show()
-                    fillSingleDialogButton(dialog)
                 }
+                refreshInfo()
                 onFinished?.invoke(result.rootGranted)
             }
         }.start()
-    }
-
-    private fun openExactAlarmSettings() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            try {
-                startActivity(
-                    Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM)
-                        .setData(Uri.parse("package:$packageName"))
-                )
-            } catch (_: Throwable) {
-                openAppDetails()
-            }
-        } else {
-            Toast.makeText(this, "当前系统无需单独申请精确闹钟权限", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    private fun openBatteryOptimization() {
-        try {
-            startActivity(
-                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
-                    .setData(Uri.parse("package:$packageName"))
-            )
-        } catch (_: Throwable) {
-            openAppDetails()
-        }
-    }
-
-    private fun openAppDetails() {
-        try {
-            startActivity(
-                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-                    .setData(Uri.parse("package:$packageName"))
-            )
-        } catch (_: Throwable) {
-        }
-    }
-
-    private fun openMiuiAutoStart() {
-        val intents = listOf(
-            Intent().setComponent(
-                ComponentName(
-                    "com.miui.securitycenter",
-                    "com.miui.permcenter.autostart.AutoStartManagementActivity"
-                )
-            ),
-            Intent().setComponent(
-                ComponentName(
-                    "com.miui.securitycenter",
-                    "com.miui.permcenter.permissions.PermissionsEditorActivity"
-                )
-            ).putExtra("extra_pkgname", packageName),
-            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-                .setData(Uri.parse("package:$packageName"))
-        )
-        for (intent in intents) {
-            try {
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                startActivity(intent)
-                return
-            } catch (_: Throwable) {
-            }
-        }
     }
 }

@@ -8,7 +8,9 @@ data class AlarmConfig(
     val latitude: Double = 23.17,
     val volume: Float = 0.85f,
     val vibrate: Boolean = true,
-    val ringMinutes: Int = 0
+    val ringMinutes: Int = 0,
+    val ringtoneUri: String? = null,
+    val ringtoneTitle: String? = null
 )
 
 object Prefs {
@@ -21,6 +23,8 @@ object Prefs {
         const val VOLUME = "volume"
         const val VIBRATE = "vibrate"
         const val RING_MINUTES = "ring_minutes"
+        const val RINGTONE_URI = "ringtone_uri"
+        const val RINGTONE_TITLE = "ringtone_title"
         const val ROOT_GRANTED = "root_granted"
         const val ROOT_REQUESTED = "root_requested"
         const val LAST_GRANT_VERSION = "last_grant_version"
@@ -81,19 +85,23 @@ object Prefs {
             ),
             volume = sp.getFloat(Key.VOLUME, 0.85f),
             vibrate = sp.getBoolean(Key.VIBRATE, true),
-            ringMinutes = sp.getInt(Key.RING_MINUTES, 0)
+            ringMinutes = sp.getInt(Key.RING_MINUTES, 0),
+            ringtoneUri = sp.getString(Key.RINGTONE_URI, null),
+            ringtoneTitle = sp.getString(Key.RINGTONE_TITLE, null)
         )
     }
 
     fun save(context: Context, config: AlarmConfig) {
-        get(context).edit()
-            .putBoolean(Key.ENABLED, config.enabled)
-            .putLong(Key.LONGITUDE, java.lang.Double.doubleToRawLongBits(config.longitude))
-            .putLong(Key.LATITUDE, java.lang.Double.doubleToRawLongBits(config.latitude))
-            .putFloat(Key.VOLUME, config.volume)
-            .putBoolean(Key.VIBRATE, config.vibrate)
-            .putInt(Key.RING_MINUTES, config.ringMinutes)
-            .apply()
+        get(context).edit().apply {
+            putBoolean(Key.ENABLED, config.enabled)
+            putLong(Key.LONGITUDE, java.lang.Double.doubleToRawLongBits(config.longitude))
+            putLong(Key.LATITUDE, java.lang.Double.doubleToRawLongBits(config.latitude))
+            putFloat(Key.VOLUME, config.volume)
+            putBoolean(Key.VIBRATE, config.vibrate)
+            putInt(Key.RING_MINUTES, config.ringMinutes)
+            if (config.ringtoneUri.isNullOrBlank()) remove(Key.RINGTONE_URI) else putString(Key.RINGTONE_URI, config.ringtoneUri)
+            if (config.ringtoneTitle.isNullOrBlank()) remove(Key.RINGTONE_TITLE) else putString(Key.RINGTONE_TITLE, config.ringtoneTitle)
+        }.apply()
     }
 
     fun isRootGranted(context: Context): Boolean =

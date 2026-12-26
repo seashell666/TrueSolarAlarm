@@ -49,4 +49,34 @@ class SolarTimeCalculatorTest {
         )
         assertEquals(SolarTimeCalculator.ZONE, schedule.beijingDateTime.zone)
     }
+
+    @Test
+    fun daily_change_on_dec_26_reports_29_seconds_later() {
+        val text = SolarTimeCalculator.dailyChangeText(
+            date = LocalDate.of(2026, 12, 26),
+            longitude = 114.12025,
+            latitude = 23.14237
+        )
+        assertEquals("明天比今天晚 29 秒", text)
+    }
+
+    @Test
+    fun daily_change_in_february_reports_earlier() {
+        val text = SolarTimeCalculator.dailyChangeText(
+            date = LocalDate.of(2027, 2, 12),
+            longitude = 114.12025,
+            latitude = 23.14237
+        )
+        assertEquals("明天比今天早 1 秒", text)
+    }
+
+    @Test
+    fun daily_change_less_than_half_second_reports_flat() {
+        val text = SolarTimeCalculator.dailyChangeText(
+            date = LocalDate.of(2027, 2, 11),
+            longitude = 114.12025,
+            latitude = 23.14237
+        )
+        assertEquals("明天与今天持平", text)
+    }
 }

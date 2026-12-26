@@ -6,7 +6,7 @@
 
 > 软件不绑定任何城市或地区。首次启动内置的坐标只是可修改的初始值，定位后可自动读取当前经纬度并重新计算。
 
-**当前版本：v1.6.1** · Android 8.0+ · Kotlin · 测试环境：小米 11 / Android 13 / MIUI 14
+**当前版本：v1.6.2** · Android 8.0+ · Kotlin · 测试环境：小米 11 / Android 13 / MIUI 14
 
 ---
 
@@ -29,7 +29,7 @@
 ## 核心特性
 
 - **真太阳时计算**：使用 NOAA 太阳坐标公式计算当日均时差 EoT，再叠加经度修正，精确到毫秒级。
-- **每日动态排程**：每天按当天日期的 EoT 重新计算下一次触发时间，避免固定间隔造成累计偏差。
+- **每日动态排程**：每天按当天日期的 EoT 重新计算下一次触发时间，避免固定间隔造成累计偏差；主页“每日闹钟”后显示“明天比今天晚/早 N 秒”，直观看到当日变化。
 - **系统级精准闹钟**：使用 `AlarmManager.setAlarmClock()` 注册 `RTC_WAKEUP` 精确闹钟，并在触发后立即排下一天。
 - **即时读取定位**：通过 Vector 作用域读取小米指南针的最近经纬度并即时回填，不搜索卫星、不等待 GNSS 定位；没有指南针数据时回退系统最近位置。
 - **无桌面图标**：安装后不在桌面显示图标，入口位于 MIUI 系统时钟“闹钟”页右上角三点菜单的“真太阳时”，稳定排在“设置”上一行。
@@ -96,13 +96,13 @@ EoT = \text{真太阳时} - \text{平太阳时}
 从 [Releases](../../releases) 下载最新版 APK，例如：
 
 ```text
-TrueSolarAlarm-v1.6.1-debug.apk
+TrueSolarAlarm-v1.6.2-debug.apk
 ```
 
 使用 ADB 安装：
 
 ```powershell
-adb install -r TrueSolarAlarm-v1.6.1-debug.apk
+adb install -r TrueSolarAlarm-v1.6.2-debug.apk
 ```
 
 ### 配置 Vector
@@ -134,7 +134,7 @@ adb shell su -c "/data/adb/lspd/cli scope get com.beike.truesolaralarm"
 如果需要在开机后自动补授权限、配置 Vector 作用域和重排闹钟，可在 Magisk 中刷入：
 
 ```text
-TrueSolarAlarm-root-helper-v1.6.1.zip
+TrueSolarAlarm-root-helper-v1.6.2.zip
 ```
 
 也可以在电脑上运行：
@@ -482,6 +482,7 @@ TrueSolarAlarm/
 ## 更新日志与发布
 
 - [CHANGELOG.md](CHANGELOG.md)
+- [v1.6.2 发布说明](docs/RELEASE-v1.6.2.md)
 - [v1.6.1 发布说明](docs/RELEASE-v1.6.1.md)
 - [v1.6.0 发布说明](docs/RELEASE-v1.6.0.md)
 - [v1.5.0 发布说明](docs/RELEASE-v1.5.0.md)
@@ -490,6 +491,7 @@ TrueSolarAlarm/
 
 当前版本的关键变化：
 
+- 主页“每日闹钟”标题后直接显示 `每日闹钟 · 明天比今天晚 N 秒` 或 `每日闹钟 · 明天比今天早 N 秒`，按日历上的今天与明天各自的 23:00 真太阳时对应北京时间计算，四舍五入到整数秒；
 - 应用内音量滑块直接联动并显示系统闹钟音量（`STREAM_ALARM`），与 MIUI 音量面板最后一条闹钟音量保持一致；触发响铃时不再用应用旧值覆盖系统音量；
 - “静默测试与日志”新增“立即响铃（人工验收）”，点击后立即调用 MIUI 系统时钟原生响铃全屏页，可手动上滑关闭；
 - 响铃继续复用 MIUI 系统时钟原生 `AlarmService` 与全屏 `AlarmAlertFullScreenActivity`，亮屏解锁与锁屏均全屏占满；

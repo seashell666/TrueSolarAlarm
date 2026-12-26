@@ -34,6 +34,7 @@ import kotlin.math.roundToInt
 class MainActivity : AppCompatActivity() {
 
     private lateinit var swEnabled: SwitchMaterial
+    private lateinit var dailyAlarmTitle: TextView
     private lateinit var statusPill: TextView
     private lateinit var heroTime: TextView
     private lateinit var heroDate: TextView
@@ -303,7 +304,8 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-        switchText.addView(text("每日闹钟", 15f, R.color.ink, true))
+        dailyAlarmTitle = text("每日闹钟", 15f, R.color.ink, true)
+        switchText.addView(dailyAlarmTitle)
         switchText.addView(text("触发后响铃、震动并显示提醒", 11f, R.color.ink3).apply {
             setPadding(0, dp(4f), 0, 0)
         })
@@ -430,6 +432,14 @@ class MainActivity : AppCompatActivity() {
         } else null
 
         coordinateBadge.text = "${String.format(Locale.US, "%.4f", cfg.longitude)}°E"
+        dailyAlarmTitle.text = "每日闹钟 · " + try {
+            SolarTimeCalculator.dailyChangeText(
+                longitude = cfg.longitude,
+                latitude = cfg.latitude
+            )
+        } catch (_: Throwable) {
+            "无法计算每日变化"
+        }
         footerText.text =
             "固定 UTC+8 · 坐标 ${String.format(Locale.US, "%.6f", cfg.longitude)}, " +
                 "${String.format(Locale.US, "%.6f", cfg.latitude)}\n" +

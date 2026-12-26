@@ -7,6 +7,7 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.tan
 
@@ -137,6 +138,24 @@ object SolarTimeCalculator {
             schedule = calculateForDate(date, longitude, latitude)
         }
         return schedule
+    }
+
+    /** 按日历上的今天与明天比较 23:00 真太阳时对应的北京时间，返回四舍五入到秒的变化文案。 */
+    fun dailyChangeText(
+        date: LocalDate = LocalDate.now(ZONE),
+        longitude: Double,
+        latitude: Double = 23.17
+    ): String {
+        val today = calculateForDate(date, longitude, latitude)
+        val tomorrow = calculateForDate(date.plusDays(1), longitude, latitude)
+        val deltaSeconds = (
+            (tomorrow.triggerAtMillis - today.triggerAtMillis - 86_400_000L) / 1000.0
+            ).roundToInt()
+        return when {
+            deltaSeconds > 0 -> "明天比今天晚 $deltaSeconds 秒"
+            deltaSeconds < 0 -> "明天比今天早 ${-deltaSeconds} 秒"
+            else -> "明天与今天持平"
+        }
     }
 
     private fun normalizeDegrees(value: Double): Double {
